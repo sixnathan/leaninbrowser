@@ -1,8 +1,8 @@
-import '@fontsource/roboto-mono/400.css';
-import '@fontsource/roboto-mono/500.css';
-import '@fontsource/inter/400.css';
-import '@fontsource/inter/500.css';
-import '@fontsource/inter/600.css';
+import '@fontsource/source-sans-3/400.css';
+import '@fontsource/source-sans-3/600.css';
+import '@fontsource/source-sans-3/700.css';
+import '@fontsource/source-code-pro/400.css';
+import '@fontsource/source-code-pro/600.css';
 import './style.css';
 import { EditorState, Compartment } from '@codemirror/state';
 import { EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter, drawSelection, hoverTooltip } from '@codemirror/view';
@@ -13,7 +13,7 @@ import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete';
 import { searchKeymap, highlightSelectionMatches } from '@codemirror/search';
 import { tags as t } from '@lezer/highlight';
 import { lean } from './lean-mode.js';
-import { leanInput } from './abbrev.js';
+import { bindSettings, leadingExtensions, trailingExtensions } from './settings.js';
 import { LeanServer } from './lean-service.js';
 import { decodeShare, encodeShare } from './share.js';
 
@@ -37,15 +37,6 @@ example (p q : Prop) (hp : p) (hq : q) : p ∧ q := by
 
 def greeting : String := 42
 `;
-
-// ---------- theme ----------
-const root = document.documentElement;
-function applyTheme(theme) {
-	root.classList.toggle('dark', theme === 'dark');
-	localStorage.setItem('theme', theme);
-}
-applyTheme(localStorage.getItem('theme') ?? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'));
-$('theme').onclick = () => applyTheme(root.classList.contains('dark') ? 'light' : 'dark');
 
 // ---------- editor ----------
 const highlight = HighlightStyle.define([
@@ -128,6 +119,7 @@ const view = new EditorView({
 	state: EditorState.create({
 		doc: SAMPLE,
 		extensions: [
+			...leadingExtensions(),
 			lineNumbers(),
 			highlightActiveLineGutter(),
 			highlightActiveLine(),
@@ -140,7 +132,6 @@ const view = new EditorView({
 			lintGutter(),
 			lean,
 			syntaxHighlighting(highlight),
-			leanInput,
 			hover,
 			onUpdate,
 			keymap.of([...closeBracketsKeymap, ...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab]),
@@ -148,13 +139,14 @@ const view = new EditorView({
 			EditorView.theme({
 				'&': { height: '100%', backgroundColor: 'var(--editor-bg)', color: 'var(--fg)' },
 				'.cm-scroller': { fontFamily: 'var(--mono)', lineHeight: '1.6' },
-				'.cm-content': { caretColor: 'var(--sun)' },
 				'.cm-gutters': { backgroundColor: 'var(--editor-bg)', color: 'var(--gutter)', border: 'none' },
 				'.cm-activeLine': { backgroundColor: 'var(--line-hl)' },
 				'.cm-activeLineGutter': { backgroundColor: 'transparent', color: 'var(--gutter-active)' },
-				'&.cm-focused .cm-cursor': { borderLeftColor: 'var(--sun)' },
-				'.cm-tooltip': { backgroundColor: 'var(--panel-bg)', color: 'var(--fg)' }
-			})
+				'&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground': { backgroundColor: 'var(--sel)' },
+				'.cm-panels': { backgroundColor: 'var(--side-bg)', color: 'var(--fg)' },
+				'.cm-panels.cm-panels-bottom': { borderTop: '1px solid var(--border)' }
+			}),
+			...trailingExtensions()
 		]
 	})
 });
@@ -285,7 +277,17 @@ function inline(el, text) {
 			const c = document.createElement('code');
 			c.textContent = seg.slice(1, -1);
 			el.append(c);
-		} else el.append(seg.replace(/\*\*?([^*]+)\*\*?/g, '$1'));
+		} else {
+			seg.split(/(\*\*[^*]+\*\*|\*[^*\s][^*]*\*)/g).forEach((piece) => {
+				const strong = piece.match(/^\*\*([^*]+)\*\*$/);
+				const em = !strong && piece.match(/^\*([^*]+)\*$/);
+				if (strong || em) {
+					const e = document.createElement(strong ? 'strong' : 'em');
+					e.textContent = (strong ?? em)[1];
+					el.append(e);
+				} else if (piece) el.append(piece);
+			});
+		}
 	});
 }
 
@@ -298,22 +300,39 @@ function renderMarkdown(md) {
 			pre.textContent = part.replace(/\n$/, '');
 			frag.append(pre);
 		} else if (part.trim()) {
-			for (const para of part.trim().split(/\n{2,}/)) {
-				const lines = para.split('\n');
-				if (lines.every((l) => /^\s*[*-] /.test(l))) {
-					const ul = document.createElement('ul');
-					for (const l of lines) {
-						const li = document.createElement('li');
-						inline(li, l.replace(/^\s*[*-] /, ''));
-						ul.append(li);
-					}
-					frag.append(ul);
-				} else {
+			// Paragraphs, bullet lists and rules: enough for Lean's doc strings.
+			let para = [];
+			let list = null;
+			const endPara = () => {
+				if (para.length) {
 					const p = document.createElement('p');
-					inline(p, para);
+					inline(p, para.join(' '));
 					frag.append(p);
 				}
+				para = [];
+			};
+			for (const line of part.split('\n')) {
+				const bullet = line.match(/^\s*[*+-] (.*)$/);
+				if (/^\s*([*-_])\s*\1\s*\1[\s*_-]*$/.test(line)) {
+					endPara();
+					list = null;
+				} else if (bullet) {
+					endPara();
+					if (!list) frag.append((list = document.createElement('ul')));
+					const li = document.createElement('li');
+					inline(li, bullet[1]);
+					list.append(li);
+				} else if (!line.trim()) {
+					endPara();
+					list = null;
+				} else if (list && /^\s{2,}/.test(line)) {
+					inline(list.lastChild, ' ' + line.trim());
+				} else {
+					list = null;
+					para.push(line.trim());
+				}
 			}
+			endPara();
 		}
 	});
 	return frag;
@@ -428,4 +447,5 @@ async function start() {
 }
 
 window.__leanView = view;
+bindSettings(view, $);
 start();

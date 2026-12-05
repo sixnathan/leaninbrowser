@@ -3,13 +3,17 @@
 import { RING_DROP_LIBRARY, RING_HEADER, createRing, writeRing } from './ring.js';
 
 export const DOC_URI = 'file:///work/Main.lean';
-const POOL_SIZE = 24;
+const params = new URLSearchParams(location.search);
+const DEBUG = params.has('debug');
+// Threads Lean can run at once. Finished threads are reclaimed on demand (see scripts/build.mjs),
+// so this only has to cover Lean's peak concurrency; each one costs ~12 MB.
+const POOL_SIZE = (DEBUG && Number(params.get('pool'))) || 12;
 // While Lean is still checking one version, newer text waits for it to finish (or for this long),
 // so cancelled checks cannot pile up and use up the thread pool.
 const MAX_HOLD_MS = 250;
 // If Lean sends nothing at all for this long while a check is outstanding, start a fresh one.
 const STALL_MS = 8000;
-const LEAN_ARGS = ['-j2', '-Dserver.reportDelayMs=0', '--worker'];
+const LEAN_ARGS = ['-j' + ((DEBUG && params.get('j')) || 2), '-Dserver.reportDelayMs=0', '--worker'];
 
 async function readGzip(url, onBytes) {
 	const res = await fetch(url);
@@ -39,8 +43,7 @@ async function streamInto(stream, target, offset, expected) {
 }
 
 const encoder = new TextEncoder();
-const DEBUG = new URLSearchParams(location.search).has('debug');
-const KEEP_LIBRARY = DEBUG && new URLSearchParams(location.search).has('keeplib');
+const KEEP_LIBRARY = DEBUG && params.has('keeplib');
 
 export class LeanServer {
 	constructor({ base, workerUrl, onProgress, onDiagnostics, onProcessing, onLog, onRestart }) {
@@ -75,16 +78,18 @@ export class LeanServer {
 			: readGzip(new URL(manifest.wasm.path, this.base), tick).then((s) =>
 					WebAssembly.compileStreaming(new Response(s, { headers: { 'Content-Type': 'application/wasm' } }))
 				);
-		const pack = new SharedArrayBuffer(lib.totalBytes);
-		const view = new Uint8Array(pack);
-		await Promise.all(
-			lib.chunks.map(async (c) =>
-				streamInto(await readGzip(new URL(c.path, this.base), tick), view, c.offset, c.uncompressedBytes)
-			)
+		// One ordinary buffer per chunk, transferred (not shared) to the worker, which frees them
+		// outright once Lean has read the library.
+		const chunks = await Promise.all(
+			lib.chunks.map(async (c) => {
+				const buffer = new ArrayBuffer(c.uncompressedBytes);
+				await streamInto(await readGzip(new URL(c.path, this.base), tick), new Uint8Array(buffer), 0, c.uncompressedBytes);
+				return { offset: c.offset, buffer };
+			})
 		);
 		this.wasmModule = await wasmPromise;
 		this.timings.download = performance.now() - t0;
-		return { pack, files: lib.files, moduleUrl: new URL(manifest.module, this.base).href, lean: manifest.lean };
+		return { chunks, files: lib.files, moduleUrl: new URL(manifest.module, this.base).href, lean: manifest.lean };
 	}
 
 	async start(text) {
@@ -114,15 +119,14 @@ export class LeanServer {
 		const worker = new Worker(this.workerUrl, { type: 'module', name: 'lean-server' });
 		const init = { type: 'init', ...bundle, wasmModule: this.wasmModule, ring: this.ring, args: LEAN_ARGS, poolSize: POOL_SIZE, debug: DEBUG };
 		this.lean = bundle.lean;
-		bundle.pack = null;
+		const transfer = bundle.chunks.map((c) => c.buffer);
 		return new Promise((resolve, reject) => {
 			worker.onmessage = ({ data }) => {
 				if (data.type === 'ready') resolve(worker);
 				else this.handleWorker(data, reject);
 			};
 			worker.onerror = (e) => reject(new Error(e.message || 'Lean worker failed to start'));
-			worker.postMessage(init);
-			init.pack = null;
+			worker.postMessage(init, transfer);
 		});
 	}
 

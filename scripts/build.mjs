@@ -23,6 +23,12 @@ for (const name of Object.keys(lock.files)) {
 //    postMessage that would never be delivered, so their workers go back to the pool.
 const leanMjs = path.join(DIST, leanDir, 'lean.mjs');
 const PATCHES = [
+	// Before growing the pool (a new nested Worker cannot start while Lean holds this thread),
+	// hand back threads that have already finished, waiting briefly for one if needed.
+	[
+		'getNewWorker(){if(PThread.unusedWorkers.length==0){',
+		'getNewWorker(){if(PThread.unusedWorkers.length==0&&Module["reclaimWorkers"])Module["reclaimWorkers"]();if(PThread.unusedWorkers.length==0){'
+	],
 	['var pthreadPoolSize=4;', 'var pthreadPoolSize=Module["pthreadPoolSize"]||4;'],
 	['worker.postMessage({cmd:1,handlers,wasmMemory,wasmModule})', 'worker.postMessage({cmd:1,handlers,wasmMemory,wasmModule,cleanupQueue:Module["cleanupQueue"]})'],
 	['if(cmd==1){let messageQueue=[];', 'if(cmd==1){globalThis.__cleanupQueue=msgData.cleanupQueue;let messageQueue=[];'],
@@ -84,6 +90,7 @@ html = html
 	.replaceAll('%WORKER%', `/${worker}`)
 	.replaceAll('%LEAN%', `/${leanDir}/`);
 await writeFile(path.join(DIST, 'index.html'), html);
+await copyFile(path.join(ROOT, 'src', 'lean-logo.svg'), path.join(DIST, 'lean-logo.svg'));
 
 await writeFile(
 	path.join(DIST, '_headers'),

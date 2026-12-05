@@ -25,6 +25,8 @@ const FILLER = (() => {
 	return new TextEncoder().encode(`Content-Length: ${body.length}\r\n\r\n${body}`);
 })();
 let libraryFiles = null;
+let libraryBuffers = [];
+const RECLAIM_WAIT_MS = 100;
 
 // Lean copies every library file into its own heap while importing; after that the in-memory
 // file system copy is dead weight.
@@ -36,6 +38,14 @@ function maybeDropLibrary() {
 		} catch {}
 	}
 	libraryFiles = null;
+	// This thread never gets to collect garbage while Lean runs, so free the bytes directly:
+	// transfer(0) detaches each buffer and releases its memory at once.
+	for (const buf of libraryBuffers) {
+		if (buf.transfer) buf.transfer(0);
+		else self.postMessage({ type: 'discard' }, [buf]);
+	}
+	if (DEBUG) self.postMessage({ type: 'log', text: `dropped library: ${libraryBuffers.length} buffers, ${libraryBuffers.reduce((n, b) => n + b.byteLength, 0)} bytes left, transfer=${!!ArrayBuffer.prototype.transfer}` });
+	libraryBuffers = [];
 	self.postMessage({ type: 'library-dropped' });
 }
 
@@ -68,6 +78,19 @@ function reapThreads() {
 		cleanupRead++;
 		activity++;
 	}
+}
+
+// Called by the patched glue when Lean starts a thread and the pool looks empty.
+const waitCell = new Int32Array(new SharedArrayBuffer(4));
+function reclaimWorkers() {
+	const pt = lean.getPThread();
+	const until = performance.now() + RECLAIM_WAIT_MS;
+	for (;;) {
+		reapThreads();
+		if (pt.unusedWorkers.length || performance.now() > until) break;
+		Atomics.wait(waitCell, 0, 0, 0.2);
+	}
+	if (!pt.unusedWorkers.length) self.postMessage({ type: 'log', text: 'thread pool exhausted' });
 }
 
 function stdin() {
@@ -165,16 +188,34 @@ function countActivity(FS) {
 	}
 }
 
+// A file's bytes as a view into its chunk, or a copy when it spans two chunks.
+function sliceLibrary(chunks, offset, bytes) {
+	const i = chunks.findLastIndex((c) => c.offset <= offset);
+	const c = chunks[i];
+	if (offset + bytes <= c.offset + c.buffer.byteLength) return new Uint8Array(c.buffer, offset - c.offset, bytes);
+	const out = new Uint8Array(bytes);
+	let at = 0;
+	for (let j = i; at < bytes; j++) {
+		const from = offset + at - chunks[j].offset;
+		const part = new Uint8Array(chunks[j].buffer, from, Math.min(bytes - at, chunks[j].buffer.byteLength - from));
+		out.set(part, at);
+		at += part.length;
+	}
+	libraryBuffers.push(out.buffer);
+	return out;
+}
+
 // Everything that references the library buffer lives in setup(), which returns before Lean's
 // main starts; init() itself never returns, so anything it holds stays alive for good.
 async function setup(data) {
-	const { moduleUrl, wasmModule, pack, files, ring, poolSize } = data;
+	const { moduleUrl, wasmModule, chunks, files, ring, poolSize } = data;
 	ringCtl = new Int32Array(ring, 0, RING_HEADER / 4);
 	ringData = new Uint8Array(ring, RING_HEADER);
 	cleanupQueue = new Int32Array(new SharedArrayBuffer(4 * 1024));
 	const { default: createLean } = await import(moduleUrl);
 	lean = await createLean({
 		cleanupQueue: cleanupQueue.buffer,
+		reclaimWorkers,
 		noInitialRun: true,
 		pthreadPoolSize: poolSize,
 		locateFile: (p) => new URL(p, moduleUrl).href,
@@ -193,6 +234,7 @@ async function setup(data) {
 	const { FS } = lean;
 	FS.mkdirTree('/lean/bin');
 	const made = new Set();
+	libraryBuffers = chunks.map((c) => c.buffer);
 	for (const [file, offset, bytes] of files) {
 		const target = `/lean/lib/lean/${file}`;
 		const dir = target.slice(0, target.lastIndexOf('/'));
@@ -200,7 +242,7 @@ async function setup(data) {
 			FS.mkdirTree(dir);
 			made.add(dir);
 		}
-		FS.writeFile(target, new Uint8Array(pack, offset, bytes), { canOwn: true });
+		FS.writeFile(target, sliceLibrary(chunks, offset, bytes), { canOwn: true });
 	}
 	FS.mkdirTree('/work');
 	FS.chdir('/work');
@@ -214,6 +256,13 @@ async function init(data) {
 	for (const key of Object.keys(data)) delete data[key];
 	if (DEBUG) self.__dbg = 0;
 	self.postMessage({ type: 'ready' });
+	// Lean's main never returns. Start it from a fresh task rather than inside the handler of the
+	// message that carried the library: a message whose handling never finishes stays alive, and
+	// with it the shared library buffer it brought (~280 MB).
+	setTimeout(() => runMain(args), 0);
+}
+
+function runMain(args) {
 	let code;
 	try {
 		code = lean.callMain(args);

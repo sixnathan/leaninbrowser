@@ -5,6 +5,9 @@
   "observability": {
     "enabled": true
   },
+  "routes": [
+    { "pattern": "lean.sixnathan.com", "custom_domain": true }
+  ],
   "assets": {
     "directory": "dist"
   }

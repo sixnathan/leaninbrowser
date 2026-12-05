@@ -132,7 +132,8 @@ const keys_ = Prec.highest(
 	keymap.of([
 		{ key: 'Tab', run: (view) => replace(view) },
 		{ key: 'Enter', run: (view) => (replace(view), false) },
-		{ key: 'Escape', run: (view) => (view.state.field(tracked) ? (view.dispatch({ effects: untrack.of(null) }), true) : false) }
+		// Escape stops the abbreviation but still reaches other handlers (Vim leaves insert mode).
+		{ key: 'Escape', run: (view) => (view.state.field(tracked) && view.dispatch({ effects: untrack.of(null) }), false) }
 	])
 );
 

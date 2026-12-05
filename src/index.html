@@ -4,32 +4,42 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Lean Playground</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23261230'/%3E%3Ctext x='16' y='23' font-size='20' text-anchor='middle' fill='%23d7ff64' font-family='serif'%3E%E2%88%80%3C/text%3E%3C/svg%3E">
-<script>document.documentElement.classList.toggle('dark', (localStorage.getItem('theme') ?? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')) === 'dark')</script>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230073a3'/%3E%3Ctext x='16' y='23.5' font-size='21' text-anchor='middle' fill='white' font-family='Georgia,serif'%3E%E2%88%80%3C/text%3E%3C/svg%3E">
+<script>(function(){var t=localStorage.getItem('theme')||'system';document.documentElement.classList.toggle('dark',t==='dark'||(t==='system'&&matchMedia('(prefers-color-scheme: dark)').matches))})()</script>
 <link rel="modulepreload" href="%APP%">
 <link rel="preload" href="%LEAN%manifest.json" as="fetch" crossorigin>
 %CSS%
 </head>
 <body data-lean="%LEAN%" data-worker="%WORKER%">
 <header class="topbar">
-  <a class="logo" href="/" aria-label="Lean Playground">
-    <span class="logo-mark">∀</span><span class="logo-word">lean</span><span class="logo-sub">playground</span>
-  </a>
+  <a class="brand" href="/" aria-label="Lean Playground"><img class="brand-logo" src="/lean-logo.svg" alt="Lean" width="64" height="32"><h1>Playground</h1></a>
   <div class="tools">
     <span class="version" id="version">Lean</span>
-    <span class="divider"></span>
-    <button class="ghost" id="reset" title="Reset to the example">Reset</button>
-    <button class="share" id="share">Share</button>
-    <span class="divider"></span>
-    <button class="icon" id="theme" title="Toggle theme" aria-label="Toggle theme">
-      <svg class="sun" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2M12 19.5v2M4.6 4.6l1.4 1.4M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4 6 18M18 6l1.4-1.4"/></svg>
-      <svg class="moon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5Z"/></svg>
+    <button class="btn" id="reset" title="Reset to the example">Reset</button>
+    <button class="btn primary" id="share">Share</button>
+    <button class="icon" id="settings-open" title="Settings" aria-label="Settings">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
     </button>
   </div>
 </header>
+<dialog class="settings" id="settings">
+  <div class="settings-head"><h2>Settings</h2><button class="icon" id="settings-close" aria-label="Close">✕</button></div>
+  <fieldset><legend>Theme</legend>
+    <div class="seg"><label><input type="radio" name="theme" value="light" data-setting="theme">Light</label><label><input type="radio" name="theme" value="dark" data-setting="theme">Dark</label><label><input type="radio" name="theme" value="system" data-setting="theme">System</label></div>
+  </fieldset>
+  <fieldset><legend>Keybindings</legend>
+    <div class="seg"><label><input type="radio" name="keymap" value="default" data-setting="keymap">Default</label><label><input type="radio" name="keymap" value="vim" data-setting="keymap">Vim</label></div>
+    <p class="hint">Vim mode covers normal, insert and visual modes, registers, and <code>:</code> commands such as <code>:s</code>.</p>
+  </fieldset>
+  <fieldset><legend>Editor</legend>
+    <label class="row">Font size <select data-setting="fontSize"><option>12</option><option>13</option><option>14</option><option>15</option><option>16</option><option>18</option><option>20</option></select></label>
+    <label class="row"><span>Unicode input <span class="hint">(<code>\la</code> → <code>λ</code>)</span></span><input type="checkbox" data-setting="leanInput"></label>
+    <label class="row">Wrap long lines <input type="checkbox" data-setting="wrap"></label>
+  </fieldset>
+</dialog>
 <div class="shell" id="shell">
   <div class="left" id="left">
-    <ul class="tabs"><li class="tab active"><span class="file-dot"></span>Main.lean</li></ul>
+    <ul class="tabs"><li class="tab active">Main.lean</li></ul>
     <div class="editor-wrap">
       <div id="editor"></div>
       <div class="loading" id="loading"><div class="loading-bar"><div id="loading-bar"></div></div><span id="loading-text">Loading…</span></div>
