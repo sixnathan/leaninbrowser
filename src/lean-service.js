@@ -15,18 +15,46 @@ const MAX_HOLD_MS = 250;
 const STALL_MS = 8000;
 const LEAN_ARGS = ['-j' + ((DEBUG && params.get('j')) || 2), '-Dserver.reportDelayMs=0', '--worker'];
 
-async function readGzip(url, onBytes) {
-	const res = await fetch(url);
-	if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
-	const counted = res.body.pipeThrough(
-		new TransformStream({
-			transform(chunk, ctl) {
-				onBytes(chunk.byteLength);
-				ctl.enqueue(chunk);
-			}
-		})
-	);
-	return counted.pipeThrough(new DecompressionStream('gzip'));
+// A download that receives nothing for this long is abandoned and tried again: now and then one of
+// the parallel downloads stalls for good without failing.
+const STALL_DOWNLOAD_MS = 8000;
+const DOWNLOAD_ATTEMPTS = 3;
+
+// Fetches a gzip file and hands its decompressed stream to `consume`, retrying a stalled or failed
+// download from the start. `onBytes` sees compressed bytes; a retry takes back what it had counted.
+async function withGzip(url, onBytes, consume) {
+	for (let attempt = 1; ; attempt++) {
+		const abort = new AbortController();
+		let counted = 0;
+		let timer;
+		const poke = () => {
+			clearTimeout(timer);
+			timer = setTimeout(() => abort.abort(new Error(`download stalled: ${url}`)), STALL_DOWNLOAD_MS);
+		};
+		try {
+			poke();
+			const res = await fetch(url, { signal: abort.signal });
+			if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
+			const body = res.body.pipeThrough(
+				new TransformStream({
+					transform(chunk, ctl) {
+						poke();
+						counted += chunk.byteLength;
+						onBytes(chunk.byteLength);
+						ctl.enqueue(chunk);
+					}
+				}),
+				{ signal: abort.signal }
+			);
+			return await consume(body.pipeThrough(new DecompressionStream('gzip')));
+		} catch (error) {
+			onBytes(-counted);
+			if (attempt >= DOWNLOAD_ATTEMPTS) throw abort.signal.aborted ? abort.signal.reason : error;
+			console.info(`retrying ${url}:`, abort.signal.aborted ? 'stalled' : error.message);
+		} finally {
+			clearTimeout(timer);
+		}
+	}
 }
 
 async function streamInto(stream, target, offset, expected) {
@@ -75,7 +103,7 @@ export class LeanServer {
 		};
 		const wasmPromise = this.wasmModule
 			? Promise.resolve(this.wasmModule)
-			: readGzip(new URL(manifest.wasm.path, this.base), tick).then((s) =>
+			: withGzip(new URL(manifest.wasm.path, this.base), tick, (s) =>
 					WebAssembly.compileStreaming(new Response(s, { headers: { 'Content-Type': 'application/wasm' } }))
 				);
 		// One ordinary buffer per chunk, transferred (not shared) to the worker, which frees them
@@ -83,7 +111,7 @@ export class LeanServer {
 		const chunks = await Promise.all(
 			lib.chunks.map(async (c) => {
 				const buffer = new ArrayBuffer(c.uncompressedBytes);
-				await streamInto(await readGzip(new URL(c.path, this.base), tick), new Uint8Array(buffer), 0, c.uncompressedBytes);
+				await withGzip(new URL(c.path, this.base), tick, (s) => streamInto(s, new Uint8Array(buffer), 0, c.uncompressedBytes));
 				return { offset: c.offset, buffer };
 			})
 		);
