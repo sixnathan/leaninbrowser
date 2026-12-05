@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lean in the browser</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231f2a44'/%3E%3Ctext x='16' y='23' font-size='19' text-anchor='middle' fill='%23f4f1ea' font-family='serif'%3E%E2%88%80%3C/text%3E%3C/svg%3E">
+<link rel="modulepreload" href="%APP%">
+<link rel="preload" href="%LEAN%manifest.json" as="fetch" crossorigin>
+%CSS%
+</head>
+<body data-lean="%LEAN%" data-worker="%WORKER%">
+<header>
+  <div class="brand"><span class="mark">∀</span> Lean <span class="dim">in the browser</span></div>
+  <div class="meta"><span id="version"></span><span id="timing"></span></div>
+</header>
+<main>
+  <section class="pane editor-pane"><div id="editor"></div></section>
+  <section class="pane output-pane">
+    <div class="statusline"><span id="status" data-kind="busy">Loading…</span><div class="progress"><div id="bar"></div></div></div>
+    <div class="cursor-box" hidden><h2>At cursor</h2><div id="at-cursor"></div></div>
+    <h2>Messages</h2>
+    <div id="messages"></div>
+  </section>
+</main>
+<script type="module" src="%APP%"></script>
+</body>
+</html>

@@ -1,0 +1,54 @@
+{
+  "lean": "4.34.1",
+  "source": "https://raw.githubusercontent.com/seo-rii/wasm-llvm/ef86aecd6a5224ce04ebe8dc325a882992a05a51/artifacts/lean-browser/",
+  "files": {
+    "LICENSE": {
+      "bytes": 9160,
+      "sha256": "8b28515ffffc5c0fe2807d8ae3735b00b324d9b7ce807dd63ff6ac8922fbce7e"
+    },
+    "LICENSE.libuv": {
+      "bytes": 1079,
+      "sha256": "16de0c32b265cb7d46a6d3bd614f259dd4d693a5e26b3407b04aae8d73041f0c"
+    },
+    "lean-init-00.pack.gz": {
+      "bytes": 22626621,
+      "sha256": "c2cea0798b8b3e910188eb79d3d0101452c874f693294d2cf8c360fde125c08e"
+    },
+    "lean-init-01.pack.gz": {
+      "bytes": 22633878,
+      "sha256": "6e65383d8de425a0c0f5b48430aa5be7c9f2066138080bf213a0435b0fd1d874"
+    },
+    "lean-init-02.pack.gz": {
+      "bytes": 23039094,
+      "sha256": "57cc57d61067fc77d8b72008299e25956a121cd3fdf628941420966de1f762e5"
+    },
+    "lean-init-03.pack.gz": {
+      "bytes": 22382973,
+      "sha256": "e310ddf310d6d89dc7cc583f01213a1eab2684c1ada9e77368ca16637009d72a"
+    },
+    "lean-init-04.pack.gz": {
+      "bytes": 21886461,
+      "sha256": "f1345c223483bbb8e3c25e73042c5526efbd24301df95c74d30b4799493e6697"
+    },
+    "lean-init-05.pack.gz": {
+      "bytes": 9812693,
+      "sha256": "9f8deb32469cbe66669381c8f0fb5d379d506f7935beb29393b19d2c52ac8a52"
+    },
+    "lean-init.index.json": {
+      "bytes": 321866,
+      "sha256": "030b375cee435f12f7163c58c16d128340f9e20fa27a77ab646198be61906555"
+    },
+    "lean.mjs": {
+      "bytes": 108528,
+      "sha256": "16d6d6cb07c844bedf745f856a364ec61e86c13c4fe13a2e57c0c698a5c5f727"
+    },
+    "lean.wasm.gz": {
+      "bytes": 20239874,
+      "sha256": "89dc3cb841d487f9e29c1dc3069e7aeb1a63e5ec0267b8250552e3fe90f855bf"
+    },
+    "producer-receipt.json": {
+      "bytes": 9768,
+      "sha256": "b0d9768f76777f7f68224862e51a161a642027fb95e3088cb2768aa99b6fd285"
+    }
+  }
+}
