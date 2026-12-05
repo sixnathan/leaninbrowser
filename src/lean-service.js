@@ -1,5 +1,6 @@
 // Downloads the Lean build once, then keeps one warmed-up worker on standby so each check only
-// pays for elaboration. A newer edit terminates a check that is still running.
+// pays for elaboration. A newer edit terminates a check that is still running. At most one Lean
+// instance is alive at a time: the next standby is only started once the running check ends.
 
 async function readGzip(url, onBytes) {
 	const res = await fetch(url);
@@ -104,11 +105,18 @@ export class LeanService {
 		this.running = null;
 	}
 
+	finish(worker) {
+		worker.terminate();
+		if (this.running?.worker === worker) this.running = null;
+		if (!this.running && !this.standby) this.standby = this.spawn();
+	}
+
 	async check(source) {
 		this.cancelRunning();
 		const id = this.nextId++;
 		this.latest = id;
-		const slot = this.standby;
+		const slot = this.standby ?? this.spawn();
+		this.standby = slot;
 		this.onState('warming');
 		const queued = performance.now();
 		try {
@@ -118,22 +126,20 @@ export class LeanService {
 			throw error;
 		}
 		if (this.latest !== id) throw Object.assign(new Error('superseded'), { superseded: true });
-		this.standby = this.spawn();
+		this.standby = null;
 		this.onState('checking');
 		const started = performance.now();
 		return new Promise((resolve, reject) => {
 			this.running = { worker: slot.worker, reject };
 			slot.worker.onmessage = ({ data }) => {
 				if (data.id !== id) return;
-				slot.worker.terminate();
-				if (this.running?.worker === slot.worker) this.running = null;
+				this.finish(slot.worker);
 				if (data.type === 'result') {
 					resolve({ ...data, wait: started - queued, total: performance.now() - queued });
 				} else reject(new Error(data.error));
 			};
 			slot.worker.onerror = (e) => {
-				slot.worker.terminate();
-				if (this.running?.worker === slot.worker) this.running = null;
+				this.finish(slot.worker);
 				reject(new Error(e.message || 'Lean worker crashed'));
 			};
 			slot.worker.postMessage({ type: 'check', id, source });
