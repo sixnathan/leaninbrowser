@@ -1,21 +1,23 @@
+import '@fontsource/roboto-mono/400.css';
+import '@fontsource/roboto-mono/500.css';
+import '@fontsource/inter/400.css';
+import '@fontsource/inter/500.css';
+import '@fontsource/inter/600.css';
 import './style.css';
-import { EditorState } from '@codemirror/state';
-import { EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter, drawSelection } from '@codemirror/view';
+import { EditorState, Compartment } from '@codemirror/state';
+import { EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter, drawSelection, hoverTooltip } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { syntaxHighlighting, HighlightStyle, bracketMatching, indentOnInput } from '@codemirror/language';
 import { setDiagnostics, lintGutter } from '@codemirror/lint';
 import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete';
-import { searchKeymap } from '@codemirror/search';
+import { searchKeymap, highlightSelectionMatches } from '@codemirror/search';
 import { tags as t } from '@lezer/highlight';
-import { lean, abbreviations } from './lean-mode.js';
-import { LeanService } from './lean-service.js';
+import { lean } from './lean-mode.js';
+import { leanInput } from './abbrev.js';
+import { LeanServer } from './lean-service.js';
+import { decodeShare, encodeShare } from './share.js';
 
 const $ = (id) => document.getElementById(id);
-const statusEl = $('status');
-const barEl = $('bar');
-const outEl = $('messages');
-const cursorEl = $('at-cursor');
-const timingEl = $('timing');
 
 const SAMPLE = `def fib : Nat → Nat
   | 0 => 0
@@ -36,6 +38,16 @@ example (p q : Prop) (hp : p) (hq : q) : p ∧ q := by
 def greeting : String := 42
 `;
 
+// ---------- theme ----------
+const root = document.documentElement;
+function applyTheme(theme) {
+	root.classList.toggle('dark', theme === 'dark');
+	localStorage.setItem('theme', theme);
+}
+applyTheme(localStorage.getItem('theme') ?? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'));
+$('theme').onclick = () => applyTheme(root.classList.contains('dark') ? 'light' : 'dark');
+
+// ---------- editor ----------
 const highlight = HighlightStyle.define([
 	{ tag: t.keyword, class: 'tok-kw' },
 	{ tag: t.atom, class: 'tok-tac' },
@@ -44,34 +56,72 @@ const highlight = HighlightStyle.define([
 	{ tag: t.number, class: 'tok-num' },
 	{ tag: t.meta, class: 'tok-meta' },
 	{ tag: t.typeName, class: 'tok-type' },
-	{ tag: t.operator, class: 'tok-op' }
+	{ tag: t.operator, class: 'tok-op' },
+	{ tag: t.variableName, class: 'tok-var' }
 ]);
 
-const abbrevInput = EditorView.inputHandler.of((view, from, to, text) => {
-	if (!/^[\s()[\]{},;:]$/.test(text)) return false;
-	const line = view.state.doc.lineAt(from);
-	const before = line.text.slice(0, from - line.from);
-	const m = before.match(/\\([^\s\\]+)$/);
-	if (!m || !(m[1] in abbreviations)) return false;
-	const start = from - m[0].length;
-	const sym = abbreviations[m[1]];
-	view.dispatch({
-		changes: { from: start, to, insert: sym + text },
-		selection: { anchor: start + sym.length + text.length },
-		userEvent: 'input.type'
-	});
-	return true;
+let server;
+let docVersion = 0; // editor-side version, kept in step with the server's
+const pendingFlush = { scheduled: false };
+
+function flushChange() {
+	pendingFlush.scheduled = false;
+	server?.change(view.state.doc.toString());
+	docVersion = server?.version ?? 0;
+}
+
+const onUpdate = EditorView.updateListener.of((u) => {
+	if (u.docChanged) {
+		document.body.classList.add('stale');
+		if (!pendingFlush.scheduled) {
+			pendingFlush.scheduled = true;
+			queueMicrotask(flushChange);
+		}
+		window.history.replaceState(null, '', location.pathname);
+	}
+	if (u.selectionSet || u.docChanged) scheduleGoals();
 });
 
-let debounce;
-const onChange = EditorView.updateListener.of((u) => {
-	if (u.docChanged) {
-		clearTimeout(debounce);
-		debounce = setTimeout(runCheck, 120);
-		markStale();
-	}
-	if (u.selectionSet || u.docChanged) renderCursor();
-});
+function lspPos(state, pos) {
+	const line = state.doc.lineAt(pos);
+	return { line: line.number - 1, character: pos - line.from };
+}
+function cmPos(doc, p) {
+	if (!p) return 0;
+	const lineNo = Math.min(p.line + 1, doc.lines);
+	const line = doc.line(Math.max(lineNo, 1));
+	return Math.min(line.from + p.character, line.to);
+}
+
+const hover = hoverTooltip(
+	async (view, pos) => {
+		if (!server?.worker) return null;
+		const { line, character } = lspPos(view.state, pos);
+		let res;
+		try {
+			res = await server.hover(line, character);
+		} catch {
+			return null;
+		}
+		const value = res?.contents?.value ?? (typeof res?.contents === 'string' ? res.contents : null);
+		if (!value) return null;
+		const doc = view.state.doc;
+		const from = res.range ? cmPos(doc, res.range.start) : pos;
+		const to = res.range ? cmPos(doc, res.range.end) : pos;
+		return {
+			pos: from,
+			end: to,
+			above: true,
+			create: () => {
+				const dom = document.createElement('div');
+				dom.className = 'hover';
+				dom.append(renderMarkdown(value));
+				return { dom };
+			}
+		};
+	},
+	{ hoverTime: 250 }
+);
 
 const view = new EditorView({
 	parent: $('editor'),
@@ -86,147 +136,243 @@ const view = new EditorView({
 			indentOnInput(),
 			bracketMatching(),
 			closeBrackets(),
+			highlightSelectionMatches(),
 			lintGutter(),
 			lean,
 			syntaxHighlighting(highlight),
-			abbrevInput,
-			onChange,
+			leanInput,
+			hover,
+			onUpdate,
 			keymap.of([...closeBracketsKeymap, ...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab]),
 			EditorState.tabSize.of(2),
-			EditorView.theme({ '&': { height: '100%' } })
+			EditorView.theme({
+				'&': { height: '100%', backgroundColor: 'var(--editor-bg)', color: 'var(--fg)' },
+				'.cm-scroller': { fontFamily: 'var(--mono)', lineHeight: '1.6' },
+				'.cm-content': { caretColor: 'var(--sun)' },
+				'.cm-gutters': { backgroundColor: 'var(--editor-bg)', color: 'var(--gutter)', border: 'none' },
+				'.cm-activeLine': { backgroundColor: 'var(--line-hl)' },
+				'.cm-activeLineGutter': { backgroundColor: 'transparent', color: 'var(--gutter-active)' },
+				'&.cm-focused .cm-cursor': { borderLeftColor: 'var(--sun)' },
+				'.cm-tooltip': { backgroundColor: 'var(--panel-bg)', color: 'var(--fg)' }
+			})
 		]
 	})
 });
 
-// Lean reports 1-based lines and code-point columns; CodeMirror uses UTF-16 offsets.
-function toOffset(doc, pos) {
-	if (!pos) return null;
-	const lineNo = Math.min(Math.max(pos.line, 1), doc.lines);
-	const line = doc.line(lineNo);
-	let off = 0;
-	let col = 0;
-	for (const ch of line.text) {
-		if (col >= pos.column) break;
-		off += ch.length;
-		col++;
-	}
-	return line.from + off;
-}
+// ---------- diagnostics ----------
+const SEVERITY = { 1: 'error', 2: 'warning', 3: 'info', 4: 'hint' };
+let shownVersion = -1;
 
-let lastResult = null;
-let lastDoc = null;
-
-function messageRanges(doc, messages) {
-	return messages.map((m) => {
-		const from = toOffset(doc, m.pos);
-		let to = toOffset(doc, m.endPos);
-		if (to == null || to <= from) to = Math.min(from + 1, doc.length);
-		return { ...m, from, to };
-	});
-}
-
-const SEVERITY = { error: 'error', warning: 'warning', information: 'info' };
-
-function render(result) {
+function renderDiagnostics(diags, version, elapsed) {
+	if (version < shownVersion || version !== server.version || server.held) return;
+	shownVersion = version;
 	const doc = view.state.doc;
-	lastDoc = doc;
-	const msgs = messageRanges(doc, result.messages).sort((a, b) => a.from - b.from);
-	lastResult = { ...result, messages: msgs };
+	const items = diags
+		.map((d) => {
+			const from = cmPos(doc, d.range.start);
+			let to = cmPos(doc, d.range.end);
+			if (to <= from) to = Math.min(from + 1, doc.length);
+			return { ...d, from, to, sev: SEVERITY[d.severity] ?? 'info' };
+		})
+		.sort((a, b) => a.from - b.from);
 	view.dispatch(
 		setDiagnostics(
 			view.state,
-			msgs.map((m) => ({
-				from: m.from,
-				to: m.to,
-				severity: SEVERITY[m.severity] ?? 'info',
-				message: m.data
-			}))
+			items.map((d) => ({ from: d.from, to: d.to, severity: d.sev === 'hint' ? 'info' : d.sev, message: d.message }))
 		)
 	);
-	outEl.replaceChildren(...msgs.map(messageNode));
-	if (result.stdout.trim()) {
-		const pre = document.createElement('pre');
-		pre.className = 'stdout';
-		pre.textContent = result.stdout;
-		outEl.append(pre);
+	$('diag-count').textContent = items.length;
+	const list = $('diagnostics');
+	if (!items.length) {
+		list.innerHTML = '<div class="all-good">Everything is looking good!</div>';
+	} else {
+		list.replaceChildren(
+			...items.map((d) => {
+				const li = document.createElement('li');
+				const b = document.createElement('button');
+				b.className = `diag diag-${d.sev}`;
+				const msg = document.createElement('span');
+				msg.className = 'diag-msg';
+				msg.textContent = d.message;
+				const loc = document.createElement('span');
+				loc.className = 'diag-loc';
+				loc.textContent = ` [Ln ${d.range.start.line + 1}, Col ${d.range.start.character + 1}]`;
+				b.append(msg, loc);
+				b.onclick = () => {
+					view.dispatch({ selection: { anchor: d.from, head: d.to }, scrollIntoView: true });
+					view.focus();
+				};
+				li.append(b);
+				return li;
+			})
+		);
 	}
-	if (result.crash) {
-		const pre = document.createElement('pre');
-		pre.className = 'msg-error crash';
-		pre.textContent = `Lean stopped: ${result.crash}`;
-		outEl.append(pre);
-	}
-	if (!msgs.length && !result.stdout.trim() && !result.crash) {
-		const p = document.createElement('p');
-		p.className = 'empty';
-		p.textContent = 'No messages.';
-		outEl.append(p);
-	}
-	const errors = msgs.filter((m) => m.severity === 'error').length;
-	setStatus(errors ? `${errors} error${errors > 1 ? 's' : ''}` : 'No errors', errors ? 'bad' : 'good');
-	timingEl.textContent = `checked in ${Math.round(result.total)} ms`;
-	timingEl.title = `Lean ${Math.round(result.ms)} ms · waiting for a warm worker ${Math.round(result.wait)} ms`;
-	document.body.classList.remove('stale');
-	renderCursor();
 }
 
-function messageNode(m) {
-	const el = document.createElement('div');
-	el.className = `msg msg-${m.severity}`;
-	const head = document.createElement('button');
-	head.className = 'msg-head';
-	head.textContent = `${m.pos.line}:${m.pos.column + 1}  ${m.severity === 'information' ? 'info' : m.severity}`;
-	head.onclick = () => {
-		view.dispatch({ selection: { anchor: m.from, head: m.to }, scrollIntoView: true });
-		view.focus();
-	};
-	const body = document.createElement('pre');
-	body.textContent = m.data;
-	el.append(head, body);
-	return el;
+function renderProcessing(processing, version, done, elapsed) {
+	window.__lastProc = { version, done, n: processing.length, at: Math.round(performance.now()) };
+	if (version !== server.version || server.held) return;
+	if (done) {
+		document.body.classList.remove('stale');
+		$('status').textContent = elapsed == null ? 'ready' : `checked in ${Math.round(elapsed)} ms`;
+		$('status').dataset.kind = 'done';
+		(window.__doneAt ??= {})[version] = elapsed;
+		scheduleGoals(0);
+	} else {
+		$('status').textContent = 'checking…';
+		$('status').dataset.kind = 'busy';
+	}
 }
 
-function renderCursor() {
-	if (!lastResult || lastDoc !== view.state.doc) {
-		cursorEl.replaceChildren();
-		return;
-	}
+// ---------- goals at the cursor ----------
+let goalTimer;
+let goalSeq = 0;
+function scheduleGoals(delay = 40) {
+	clearTimeout(goalTimer);
+	goalTimer = setTimeout(updateGoals, delay);
+}
+
+async function updateGoals() {
+	if (!server?.worker) return;
+	const seq = ++goalSeq;
 	const head = view.state.selection.main.head;
-	const line = view.state.doc.lineAt(head);
-	const here = lastResult.messages.filter((m) => {
-		const startLine = view.state.doc.lineAt(m.from).number;
-		const endLine = view.state.doc.lineAt(m.to).number;
-		return line.number >= startLine && line.number <= endLine;
-	});
-	cursorEl.replaceChildren(...here.map(messageNode));
-	cursorEl.parentElement.hidden = here.length === 0;
-	for (const el of outEl.querySelectorAll('.msg')) el.classList.remove('here');
-}
-
-function setStatus(text, kind = '') {
-	statusEl.textContent = text;
-	statusEl.dataset.kind = kind;
-}
-
-function markStale() {
-	document.body.classList.add('stale');
-}
-
-let service;
-
-async function runCheck() {
-	if (!service?.wasmModule) return;
-	const source = view.state.doc.toString();
+	const { line, character } = lspPos(view.state, head);
+	const box = $('goals');
+	$('goal-pos').textContent = `Ln ${line + 1}, Col ${character + 1}`;
 	try {
-		const result = await service.check(source);
-		if (view.state.doc.toString() === source) render(result);
-	} catch (error) {
-		if (error.superseded) return;
-		console.error(error);
-		setStatus(`Lean failed: ${error.message}`, 'bad');
-	}
+		const [g, tg] = await Promise.all([
+			server.goals(line, character).catch(() => null),
+			server.termGoal(line, character).catch(() => null)
+		]);
+		if (seq !== goalSeq) return;
+		const parts = [];
+		if (g && Array.isArray(g.goals)) {
+			if (g.goals.length === 0) parts.push(note('Goals accomplished', 'done'));
+			g.goals.forEach((goal, i) => parts.push(goalBlock(g.goals.length > 1 ? `Goal ${i + 1} of ${g.goals.length}` : 'Goal', goal)));
+		}
+		if (tg?.goal) parts.push(goalBlock('Expected type', tg.goal));
+		if (!parts.length) parts.push(note('No goals at the cursor.'));
+		box.replaceChildren(...parts);
+	} catch {}
 }
 
+function note(text, kind = '') {
+	const p = document.createElement('p');
+	p.className = `note ${kind}`;
+	p.textContent = text;
+	return p;
+}
+
+function goalBlock(title, text) {
+	const wrap = document.createElement('section');
+	wrap.className = 'goal';
+	const h = document.createElement('h3');
+	h.textContent = title;
+	const pre = document.createElement('pre');
+	for (const line of text.split('\n')) {
+		const span = document.createElement('span');
+		span.className = line.startsWith('⊢') ? 'goal-target' : line.startsWith('case ') ? 'goal-case' : 'goal-hyp';
+		span.textContent = line + '\n';
+		pre.append(span);
+	}
+	wrap.append(h, pre);
+	return wrap;
+}
+
+function inline(el, text) {
+	text.split(/(`[^`]+`)/g).forEach((seg) => {
+		if (seg.startsWith('`') && seg.endsWith('`') && seg.length > 1) {
+			const c = document.createElement('code');
+			c.textContent = seg.slice(1, -1);
+			el.append(c);
+		} else el.append(seg.replace(/\*\*?([^*]+)\*\*?/g, '$1'));
+	});
+}
+
+function renderMarkdown(md) {
+	const frag = document.createDocumentFragment();
+	const parts = md.split(/```(?:lean4?|)\n?([\s\S]*?)```/g);
+	parts.forEach((part, i) => {
+		if (i % 2 === 1) {
+			const pre = document.createElement('pre');
+			pre.textContent = part.replace(/\n$/, '');
+			frag.append(pre);
+		} else if (part.trim()) {
+			for (const para of part.trim().split(/\n{2,}/)) {
+				const lines = para.split('\n');
+				if (lines.every((l) => /^\s*[*-] /.test(l))) {
+					const ul = document.createElement('ul');
+					for (const l of lines) {
+						const li = document.createElement('li');
+						inline(li, l.replace(/^\s*[*-] /, ''));
+						ul.append(li);
+					}
+					frag.append(ul);
+				} else {
+					const p = document.createElement('p');
+					inline(p, para);
+					frag.append(p);
+				}
+			}
+		}
+	});
+	return frag;
+}
+
+// ---------- panels ----------
+function dragger(handle, axis, onMove) {
+	handle.addEventListener('pointerdown', (e) => {
+		e.preventDefault();
+		handle.setPointerCapture(e.pointerId);
+		document.body.classList.add('dragging');
+		const move = (ev) => onMove(axis === 'x' ? ev.clientX : ev.clientY);
+		const up = () => {
+			handle.removeEventListener('pointermove', move);
+			document.body.classList.remove('dragging');
+		};
+		handle.addEventListener('pointermove', move);
+		handle.addEventListener('pointerup', up, { once: true });
+	});
+}
+const shell = $('shell');
+dragger($('split-x'), 'x', (x) => {
+	const r = shell.getBoundingClientRect();
+	const pct = Math.min(80, Math.max(30, ((x - r.left) / r.width) * 100));
+	shell.style.setProperty('--left', `${pct}%`);
+});
+const leftCol = $('left');
+dragger($('split-y'), 'y', (y) => {
+	const r = leftCol.getBoundingClientRect();
+	const px = Math.min(r.height - 120, Math.max(80, r.bottom - y));
+	leftCol.style.setProperty('--bottom', `${px}px`);
+});
+
+// ---------- share ----------
+$('share').onclick = async () => {
+	const hash = await encodeShare(view.state.doc.toString());
+	const url = `${location.origin}${location.pathname}#${hash}`;
+	window.history.replaceState(null, "", url);
+	try {
+		await navigator.clipboard.writeText(url);
+		flash($('share'), 'Copied!');
+	} catch {
+		flash($('share'), 'Link in address bar');
+	}
+};
+function flash(btn, text) {
+	const old = btn.textContent;
+	btn.textContent = text;
+	btn.classList.add('copied');
+	setTimeout(() => {
+		btn.textContent = old;
+		btn.classList.remove('copied');
+	}, 1600);
+}
+$('reset').onclick = () => {
+	view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: SAMPLE } });
+};
+
+// ---------- startup ----------
 function unsupported() {
 	const missing = [];
 	if (!globalThis.crossOriginIsolated) missing.push('cross-origin isolation');
@@ -238,35 +384,48 @@ function unsupported() {
 }
 
 async function start() {
+	if (location.hash.length > 1) {
+		try {
+			const text = await decodeShare(location.hash.slice(1));
+			view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } });
+		} catch {}
+	}
 	const missing = unsupported();
 	if (missing.length) {
-		setStatus(`This browser is missing: ${missing.join(', ')}`, 'bad');
+		$('loading-text').textContent = `This browser is missing: ${missing.join(', ')}.`;
+		document.body.classList.add('failed');
 		return;
 	}
 	const mb = (n) => (n / 1e6).toFixed(0);
-	service = new LeanService({
+	server = new LeanServer({
 		base: document.body.dataset.lean,
 		workerUrl: document.body.dataset.worker,
 		onProgress(got, total) {
-			barEl.style.width = `${(100 * got) / total}%`;
-			setStatus(got < total ? `Downloading Lean · ${mb(got)} / ${mb(total)} MB` : 'Starting Lean…');
+			$('loading-bar').style.width = `${(100 * got) / total}%`;
+			$('loading-text').textContent = got < total ? `Downloading Lean · ${mb(got)} / ${mb(total)} MB` : 'Starting Lean…';
 		},
-		onState(s) {
-			if (s === 'checking' || s === 'warming') setStatus('Checking…', 'busy');
+		onDiagnostics: renderDiagnostics,
+		onProcessing: renderProcessing,
+		onLog: (line) => console.debug('[lean]', line),
+		onRestart: (why) => {
+			console.info('restarting Lean:', why);
+			$('status').textContent = 'restarting Lean…';
+			shownVersion = -1;
 		}
 	});
+	window.__lean = server;
 	try {
-		const timings = await service.load();
-		window.__leanTimings = timings;
+		const t0 = performance.now();
+		await server.start(view.state.doc.toString());
+		window.__leanTimings = { ...server.timings, started: performance.now() - t0 };
+		$('version').textContent = `Lean ${server.lean}`;
 		document.body.classList.add('loaded');
-		$('version').textContent = `Lean ${service.lean}`;
-		await runCheck();
 	} catch (error) {
 		console.error(error);
-		setStatus(`Could not start Lean: ${error.message}`, 'bad');
+		$('loading-text').textContent = `Could not start Lean: ${error.message}`;
+		document.body.classList.add('failed');
 	}
 }
 
 window.__leanView = view;
-window.__leanService = () => service;
 start();

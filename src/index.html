@@ -3,26 +3,49 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Lean in the browser</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231f2a44'/%3E%3Ctext x='16' y='23' font-size='19' text-anchor='middle' fill='%23f4f1ea' font-family='serif'%3E%E2%88%80%3C/text%3E%3C/svg%3E">
+<title>Lean Playground</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23261230'/%3E%3Ctext x='16' y='23' font-size='20' text-anchor='middle' fill='%23d7ff64' font-family='serif'%3E%E2%88%80%3C/text%3E%3C/svg%3E">
+<script>document.documentElement.classList.toggle('dark', (localStorage.getItem('theme') ?? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')) === 'dark')</script>
 <link rel="modulepreload" href="%APP%">
 <link rel="preload" href="%LEAN%manifest.json" as="fetch" crossorigin>
 %CSS%
 </head>
 <body data-lean="%LEAN%" data-worker="%WORKER%">
-<header>
-  <div class="brand"><span class="mark">∀</span> Lean <span class="dim">in the browser</span></div>
-  <div class="meta"><span id="version"></span><span id="timing"></span></div>
+<header class="topbar">
+  <a class="logo" href="/" aria-label="Lean Playground">
+    <span class="logo-mark">∀</span><span class="logo-word">lean</span><span class="logo-sub">playground</span>
+  </a>
+  <div class="tools">
+    <span class="version" id="version">Lean</span>
+    <span class="divider"></span>
+    <button class="ghost" id="reset" title="Reset to the example">Reset</button>
+    <button class="share" id="share">Share</button>
+    <span class="divider"></span>
+    <button class="icon" id="theme" title="Toggle theme" aria-label="Toggle theme">
+      <svg class="sun" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2M12 19.5v2M4.6 4.6l1.4 1.4M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4 6 18M18 6l1.4-1.4"/></svg>
+      <svg class="moon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5Z"/></svg>
+    </button>
+  </div>
 </header>
-<main>
-  <section class="pane editor-pane"><div id="editor"></div></section>
-  <section class="pane output-pane">
-    <div class="statusline"><span id="status" data-kind="busy">Loading…</span><div class="progress"><div id="bar"></div></div></div>
-    <div class="cursor-box" hidden><h2>At cursor</h2><div id="at-cursor"></div></div>
-    <h2>Messages</h2>
-    <div id="messages"></div>
-  </section>
-</main>
+<div class="shell" id="shell">
+  <div class="left" id="left">
+    <ul class="tabs"><li class="tab active"><span class="file-dot"></span>Main.lean</li></ul>
+    <div class="editor-wrap">
+      <div id="editor"></div>
+      <div class="loading" id="loading"><div class="loading-bar"><div id="loading-bar"></div></div><span id="loading-text">Loading…</span></div>
+    </div>
+    <div class="split split-y" id="split-y"></div>
+    <section class="diag-panel">
+      <div class="panel-head"><span>File diagnostics (<span id="diag-count">0</span>)</span><span class="status" id="status" data-kind="busy">starting…</span></div>
+      <ul class="diag-list" id="diagnostics"></ul>
+    </section>
+  </div>
+  <div class="split split-x" id="split-x"></div>
+  <aside class="right">
+    <div class="panel-head"><span>Goals</span><span class="goal-pos" id="goal-pos"></span></div>
+    <div class="goals" id="goals"><p class="note">Put the cursor inside a proof to see its goals.</p></div>
+  </aside>
+</div>
 <script type="module" src="%APP%"></script>
 </body>
 </html>

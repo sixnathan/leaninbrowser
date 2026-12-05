@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const DIST = path.join(ROOT, 'dist');
 const lock = JSON.parse(await readFile(path.join(ROOT, 'lean.lock.json'), 'utf8'));
-const leanDir = `lean/${lock.lean}-${lock.source.match(/[0-9a-f]{40}/)[0].slice(0, 8)}`;
+const leanDir = `lean/${lock.lean}-${lock.source.match(/[0-9a-f]{40}/)[0].slice(0, 8)}-lsp2`;
 
 await rm(DIST, { recursive: true, force: true });
 await mkdir(path.join(DIST, leanDir), { recursive: true });
@@ -15,6 +15,32 @@ await mkdir(path.join(DIST, leanDir), { recursive: true });
 for (const name of Object.keys(lock.files)) {
 	await copyFile(path.join(ROOT, 'vendor', 'lean', name), path.join(DIST, leanDir, name));
 }
+// Patches to the Emscripten glue so Lean's language server can run on a thread that never
+// returns to its event loop (ours blocks inside Lean's main for the page's whole life):
+//  - a configurable pre-created thread pool: threads created later only start once the creating
+//    thread returns to its event loop;
+//  - finished threads report back through a shared queue the worker polls, instead of a
+//    postMessage that would never be delivered, so their workers go back to the pool.
+const leanMjs = path.join(DIST, leanDir, 'lean.mjs');
+const PATCHES = [
+	['var pthreadPoolSize=4;', 'var pthreadPoolSize=Module["pthreadPoolSize"]||4;'],
+	['worker.postMessage({cmd:1,handlers,wasmMemory,wasmModule})', 'worker.postMessage({cmd:1,handlers,wasmMemory,wasmModule,cleanupQueue:Module["cleanupQueue"]})'],
+	['if(cmd==1){let messageQueue=[];', 'if(cmd==1){globalThis.__cleanupQueue=msgData.cleanupQueue;let messageQueue=[];'],
+	[
+		'var cleanupThread=pthread_ptr=>{var worker=PThread.pthreads[pthread_ptr];PThread.returnWorkerToPool(worker)};',
+		'var cleanupThread=pthread_ptr=>{var worker=PThread.pthreads[pthread_ptr];if(worker)PThread.returnWorkerToPool(worker)};Module["cleanupThread"]=cleanupThread;Module["getPThread"]=()=>PThread;'
+	],
+	[
+		'function __emscripten_thread_cleanup(thread){thread>>>=0;if(!ENVIRONMENT_IS_PTHREAD)cleanupThread(thread);else postMessage({cmd:6,thread})}',
+		'function __emscripten_thread_cleanup(thread){thread>>>=0;if(!ENVIRONMENT_IS_PTHREAD)cleanupThread(thread);else if(globalThis.__cleanupQueue){var q=new Int32Array(globalThis.__cleanupQueue);var i=Atomics.add(q,0,1);Atomics.store(q,1+i%(q.length-1),thread)}else postMessage({cmd:6,thread})}'
+	]
+];
+let patched = await readFile(leanMjs, 'utf8');
+for (const [from, to] of PATCHES) {
+	if (patched.split(from).length !== 2) throw new Error(`lean.mjs patch did not apply: ${from.slice(0, 60)}`);
+	patched = patched.replace(from, to);
+}
+await writeFile(leanMjs, patched);
 const index = JSON.parse(await readFile(path.join(ROOT, 'vendor', 'lean', 'lean-init.index.json'), 'utf8'));
 await writeFile(
 	path.join(DIST, leanDir, 'manifest.json'),
@@ -31,7 +57,10 @@ await writeFile(
 );
 
 const result = await build({
-	entryPoints: { app: 'src/main.js', 'check-worker': 'src/check-worker.js' },
+	entryPoints: { app: 'src/main.js', 'lean-worker': 'src/lean-worker.js' },
+	loader: { '.woff2': 'file', '.woff': 'file' },
+	assetNames: 'assets/[name]-[hash]',
+	publicPath: '/',
 	outdir: DIST,
 	bundle: true,
 	format: 'esm',
@@ -45,7 +74,7 @@ const result = await build({
 });
 const outputs = Object.keys(result.metafile.outputs).map((p) => path.basename(p));
 const app = outputs.find((p) => /^app-.*\.js$/.test(p));
-const worker = outputs.find((p) => /^check-worker-.*\.js$/.test(p));
+const worker = outputs.find((p) => /^lean-worker-.*\.js$/.test(p));
 const css = outputs.find((p) => /^app-.*\.css$/.test(p));
 
 let html = await readFile(path.join(ROOT, 'src', 'index.html'), 'utf8');
@@ -70,7 +99,10 @@ await writeFile(
 /app-*
   Cache-Control: public, max-age=31536000, immutable
 
-/check-worker-*
+/lean-worker-*
+  Cache-Control: public, max-age=31536000, immutable
+
+/assets/*
   Cache-Control: public, max-age=31536000, immutable
 `
 );
