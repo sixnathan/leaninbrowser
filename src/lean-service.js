@@ -1,19 +1,44 @@
 // Page side of the Lean language server: downloads the build, starts the worker, and speaks LSP
 // to it through a shared ring buffer.
 import { RING_DROP_LIBRARY, RING_HEADER, createRing, writeRing } from './ring.js';
+import { importsOf, isCore } from './header.js';
 
 export const DOC_URI = 'file:///work/Main.lean';
+// What the editor can do with Lean's answers (completion docs and code action edits on demand).
+const CLIENT_CAPABILITIES = {
+	textDocument: {
+		hover: { contentFormat: ['markdown', 'plaintext'] },
+		completion: { completionItem: { snippetSupport: false, documentationFormat: ['markdown', 'plaintext'], resolveSupport: { properties: ['documentation', 'detail'] } } },
+		codeAction: { codeActionLiteralSupport: { codeActionKind: { valueSet: ['', 'quickfix', 'refactor', 'source'] } }, resolveSupport: { properties: ['edit'] }, dataSupport: true },
+		definition: { linkSupport: true }
+	}
+};
 const params = new URLSearchParams(location.search);
 const DEBUG = params.has('debug');
 // Threads Lean can run at once. Finished threads are reclaimed on demand (see scripts/build.mjs),
 // so this only has to cover Lean's peak concurrency; each one costs ~12 MB.
-const POOL_SIZE = (DEBUG && Number(params.get('pool'))) || 12;
-// While Lean is still checking one version, newer text waits for it to finish (or for this long),
-// so cancelled checks cannot pile up and use up the thread pool.
-const MAX_HOLD_MS = 250;
-// If Lean sends nothing at all for this long while a check is outstanding, start a fresh one.
+// Threads come from a pool of workers made up front (a wasm thread can't start a worker itself),
+// and Lean blocks for good when it runs out. The server keeps several threads per open snapshot,
+// so fast edits to a file of ~100 declarations exhausted 12 (each spare worker costs ~12 MB).
+const POOL_SIZE = (DEBUG && Number(params.get('pool'))) || 24;
+// While Lean is still checking one version, newer text waits until it finishes, and then goes out
+// as one change. Never two versions in flight: in the browser build, a check interrupted by a newer
+// version can deadlock Lean (seen typing quickly at the end of a file of ~100 declarations).
+// If Lean sends nothing at all for this long while something is outstanding, start a fresh one: now
+// and then one of its threads dies (a stack overflow in incremental re-checking of long files) and
+// the check never finishes. A slow command (a heavy tactic) is silent too until it is done, so
+// each such restart doubles the wait, back to the start once a check finishes.
 const STALL_MS = 8000;
-const LEAN_ARGS = ['-j' + ((DEBUG && params.get('j')) || 2), '-Dserver.reportDelayMs=0', '--worker'];
+const MAX_STALL_MS = 64000;
+// Elab.async=false: proofs are checked in line rather than as separate tasks, which on the
+// browser's two worker threads is 3-9x faster (a file of 100 small theorems: 0.5 s, not 3.4 s).
+const LEAN_ARGS = [
+	'-j' + ((DEBUG && params.get('j')) || 2),
+	'-Dserver.reportDelayMs=0',
+	'-DElab.async=false',
+	...(DEBUG ? params.getAll('D').map((d) => `-D${d}`) : []),
+	'--worker'
+];
 
 // A download that receives nothing for this long is abandoned and tried again: now and then one of
 // the parallel downloads stalls for good without failing.
@@ -22,7 +47,7 @@ const DOWNLOAD_ATTEMPTS = 3;
 
 // Fetches a gzip file and hands its decompressed stream to `consume`, retrying a stalled or failed
 // download from the start. `onBytes` sees compressed bytes; a retry takes back what it had counted.
-async function withGzip(url, onBytes, consume) {
+async function withGzip(url, onBytes, consume, get = (u, signal) => fetch(u, { signal })) {
 	for (let attempt = 1; ; attempt++) {
 		const abort = new AbortController();
 		let counted = 0;
@@ -33,7 +58,7 @@ async function withGzip(url, onBytes, consume) {
 		};
 		try {
 			poke();
-			const res = await fetch(url, { signal: abort.signal });
+			const res = await get(url, abort.signal);
 			if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
 			const body = res.body.pipeThrough(
 				new TransformStream({
@@ -57,6 +82,22 @@ async function withGzip(url, onBytes, consume) {
 	}
 }
 
+// Library packs are named by their contents, so a stored copy never goes stale. They are large,
+// and browsers do not reliably keep large files in their ordinary HTTP cache.
+const PACK_CACHE = 'lean-library-v1';
+async function cachedFetch(url, signal) {
+	const cache = await globalThis.caches?.open(PACK_CACHE).catch(() => null);
+	const hit = await cache?.match(url);
+	if (hit) return hit;
+	const res = await fetch(url, { signal });
+	if (res.ok && cache) {
+		const [mine, stored] = res.body.tee();
+		cache.put(url, new Response(stored, { headers: res.headers })).catch(() => {});
+		return new Response(mine, { status: res.status, headers: res.headers });
+	}
+	return res;
+}
+
 async function streamInto(stream, target, offset, expected) {
 	const reader = stream.getReader();
 	let at = offset;
@@ -75,6 +116,10 @@ const KEEP_LIBRARY = DEBUG && params.has('keeplib');
 
 export class LeanServer {
 	constructor({ base, workerUrl, onProgress, onDiagnostics, onProcessing, onLog, onRestart }) {
+		this.syncWaiters = [];
+		this.stallMs = STALL_MS;
+		this.idleWaiters = [];
+		this.exclusive = 0;
 		this.base = new URL(base, location.href);
 		this.workerUrl = workerUrl;
 		this.onProgress = onProgress ?? (() => {});
@@ -91,15 +136,50 @@ export class LeanServer {
 		this.onWorkerError = (e) => this.crashed(e.message || 'Lean worker crashed');
 	}
 
-	async download() {
+	// The library packs (beyond Init) and files the text's imports need, or null for Init alone.
+	async extraLibrary(manifest, text) {
+		const wanted = importsOf(text).filter((m) => !isCore(m));
+		if (!wanted.length || !manifest.mathlib) return null;
+		const url = new URL(manifest.mathlib, this.base);
+		this.libraryIndex ??= fetch(url).then((r) => {
+			if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
+			return r.json();
+		});
+		const index = await this.libraryIndex.catch((e) => {
+			this.libraryIndex = undefined;
+			throw e;
+		});
+		const seen = new Set();
+		const stack = [...wanted];
+		const packs = new Set();
+		const files = [];
+		while (stack.length) {
+			const m = stack.pop();
+			const entry = index.modules[m];
+			// Unknown modules are left for Lean to report.
+			if (seen.has(m) || !entry) continue;
+			seen.add(m);
+			stack.push(...entry.i);
+			for (const f of entry.f) {
+				packs.add(f[1]);
+				files.push(f);
+			}
+		}
+		if (!files.length) return null;
+		return { packs: [...packs].sort((a, b) => a - b).map((i) => ({ ...index.packs[i], index: i, url: new URL(index.packs[i].path, url) })), files, modules: seen.size };
+	}
+
+	async download(text) {
 		const t0 = performance.now();
 		const manifest = this.manifest ?? (this.manifest = await (await fetch(new URL('manifest.json', this.base))).json());
 		const lib = manifest.library;
-		const total = manifest.wasm.bytes + lib.chunks.reduce((n, c) => n + c.bytes, 0);
+		const extra = await this.extraLibrary(manifest, text);
+		const extraBytes = extra ? extra.packs.reduce((n, p) => n + p.bytes, 0) : 0;
+		const total = manifest.wasm.bytes + lib.chunks.reduce((n, c) => n + c.bytes, 0) + extraBytes;
 		let received = 0;
 		const tick = (n) => {
 			received += n;
-			this.onProgress(received, total);
+			this.onProgress(received, total, extra ? `Lean + ${extra.modules} modules` : 'Lean');
 		};
 		const wasmPromise = this.wasmModule
 			? Promise.resolve(this.wasmModule)
@@ -108,30 +188,43 @@ export class LeanServer {
 				);
 		// One ordinary buffer per chunk, transferred (not shared) to the worker, which frees them
 		// outright once Lean has read the library.
-		const chunks = await Promise.all(
-			lib.chunks.map(async (c) => {
-				const buffer = new ArrayBuffer(c.uncompressedBytes);
-				await withGzip(new URL(c.path, this.base), tick, (s) => streamInto(s, new Uint8Array(buffer), 0, c.uncompressedBytes));
-				return { offset: c.offset, buffer };
-			})
-		);
+		const fetchChunk = async (path, offset, size, get) => {
+			const buffer = new ArrayBuffer(size);
+			await withGzip(path, tick, (s) => streamInto(s, new Uint8Array(buffer), 0, size), get);
+			return { offset, buffer };
+		};
+		const initChunks = lib.chunks.map((c) => fetchChunk(new URL(c.path, this.base), c.offset, c.uncompressedBytes));
+		// Extra packs sit after Init in one address space, so the worker treats them all alike.
+		let files = lib.files;
+		const extraChunks = [];
+		if (extra) {
+			const base = new Map();
+			let at = lib.totalBytes;
+			for (const p of extra.packs) {
+				base.set(p.index, at);
+				extraChunks.push(fetchChunk(p.url, at, p.uncompressedBytes, cachedFetch));
+				at += p.uncompressedBytes;
+			}
+			files = files.concat(extra.files.map(([path, pack, offset, bytes]) => [path, base.get(pack) + offset, bytes]));
+		}
+		const chunks = await Promise.all([...initChunks, ...extraChunks]);
 		this.wasmModule = await wasmPromise;
 		this.timings.download = performance.now() - t0;
-		return { chunks, files: lib.files, moduleUrl: new URL(manifest.module, this.base).href, lean: manifest.lean };
+		return { chunks, files, moduleUrl: new URL(manifest.module, this.base).href, lean: manifest.lean };
 	}
 
 	async start(text) {
 		const t0 = performance.now();
 		this.ring = createRing();
 		this.libraryDropped = false;
-		const worker = await this.launch(await this.download());
+		const worker = await this.launch(await this.download(text));
 		// Long-lived handlers are bound methods, not closures, so nothing keeps the downloaded
 		// library alive on this side once the worker has it.
 		worker.onmessage = this.onWorkerMessage;
 		worker.onerror = this.onWorkerError;
 		this.worker = worker;
 		this.timings.workerReady = performance.now() - t0;
-		this.request('initialize', { processId: null, rootUri: null, capabilities: {} }).catch(() => {});
+		this.request('initialize', { processId: null, rootUri: null, capabilities: CLIENT_CAPABILITIES }).catch(() => {});
 		this.version = 1;
 		this.inFlight = 1;
 		this.held = false;
@@ -173,8 +266,9 @@ export class LeanServer {
 
 	crashed(reason) {
 		clearInterval(this.watchdog);
-		clearTimeout(this.holdTimer);
-		this.holdTimer = undefined;
+		for (const resolve of this.syncWaiters.splice(0)) resolve();
+		for (const resolve of this.idleWaiters.splice(0)) resolve();
+		this.exclusive = 0;
 		this.worker?.terminate();
 		this.worker = null;
 		for (const { reject } of this.pending.values()) reject(new Error(reason));
@@ -199,11 +293,21 @@ export class LeanServer {
 		this.send({ method, params });
 	}
 
-	request(method, params) {
+	// With a signal, the caller can give up on the request: Lean is told to stop working on it.
+	request(method, params, signal) {
 		const id = this.nextId++;
 		return new Promise((resolve, reject) => {
 			this.pending.set(id, { resolve, reject });
 			this.send({ id, method, params });
+			signal?.addEventListener(
+				'abort',
+				() => {
+					if (!this.pending.delete(id)) return;
+					this.notify('$/cancelRequest', { id });
+					reject(new DOMException('cancelled', 'AbortError'));
+				},
+				{ once: true }
+			);
 		});
 	}
 
@@ -230,7 +334,8 @@ export class LeanServer {
 			const v = p.textDocument.version;
 			if (done && v >= (this.inFlight ?? Infinity)) {
 				this.inFlight = undefined;
-				if (this.held) this.flushHeld();
+				this.stallMs = STALL_MS;
+				this.flushHeld();
 			}
 			this.onProcessing(p.processing, v, done, this.elapsed(v));
 			if (done && !this.libraryDropped && !KEEP_LIBRARY) this.dropLibrary();
@@ -239,8 +344,9 @@ export class LeanServer {
 
 	checkStall() {
 		const waiting = this.inFlight !== undefined || this.pending.size > 0;
-		if (waiting && this.worker && performance.now() - this.lastHeard > STALL_MS) {
+		if (waiting && this.worker && performance.now() - this.lastHeard > this.stallMs) {
 			clearInterval(this.watchdog);
+			this.stallMs = Math.min(this.stallMs * 2, MAX_STALL_MS);
 			this.crashed('Lean stopped responding');
 		}
 	}
@@ -259,20 +365,56 @@ export class LeanServer {
 	change(text) {
 		if (!this.worker || text === this.text) return;
 		this.text = text;
-		if (this.inFlight !== undefined) {
+		if (this.inFlight !== undefined || this.exclusive) {
 			this.held = true;
-			this.holdTimer ??= setTimeout(() => this.flushHeld(), MAX_HOLD_MS);
 			return;
 		}
 		this.sendChange();
 	}
 
 	flushHeld() {
-		clearTimeout(this.holdTimer);
-		this.holdTimer = undefined;
-		if (!this.held) return;
-		this.held = false;
-		this.sendChange();
+		if (this.held && !this.exclusive) {
+			this.held = false;
+			this.sendChange();
+		}
+		if (!this.held) for (const resolve of this.syncWaiters.splice(0)) resolve();
+		if (this.inFlight === undefined && !this.held && !this.exclusive) for (const resolve of this.idleWaiters.splice(0)) resolve();
+	}
+
+	// Resolves when Lean has the latest text and has finished checking it.
+	idle() {
+		if (this.inFlight === undefined && !this.held && !this.exclusive) return Promise.resolve();
+		return new Promise((resolve) => this.idleWaiters.push(resolve));
+	}
+
+	// Lean does one thing at a time: a request waiting on a check that is still running can deadlock
+	// the browser build (seen with goal and completion requests while typing in a file of ~100
+	// declarations). So requests wait until Lean is idle, and edits wait while requests are out.
+	// An abandoned request is cancelled; the hold ends when Lean acknowledges that.
+	async exclusiveRequest(method, params, signal) {
+		await this.idle();
+		if (signal?.aborted || !this.worker) throw new DOMException('cancelled', 'AbortError');
+		const id = this.nextId++;
+		this.exclusive++;
+		const answer = new Promise((resolve, reject) => this.pending.set(id, { resolve, reject }));
+		this.send({ id, method, params });
+		const cancel = () => this.notify('$/cancelRequest', { id });
+		signal?.addEventListener('abort', cancel, { once: true });
+		try {
+			const result = await answer;
+			if (signal?.aborted) throw new DOMException('cancelled', 'AbortError');
+			return result;
+		} finally {
+			signal?.removeEventListener('abort', cancel);
+			this.exclusive = Math.max(0, this.exclusive - 1);
+			if (this.worker) this.flushHeld();
+		}
+	}
+
+	// Resolves once Lean has been sent the editor's latest text (at once, unless a change is
+	// waiting for the current check to finish). Requests about that text go out after it.
+	synced() {
+		return this.held ? new Promise((resolve) => this.syncWaiters.push(resolve)) : Promise.resolve();
 	}
 
 	sendChange() {
@@ -291,19 +433,44 @@ export class LeanServer {
 		return this.held ? this.version + 1 : this.version;
 	}
 
+	get uri() {
+		return DOC_URI;
+	}
+
 	position(line, character) {
 		return { textDocument: { uri: DOC_URI }, position: { line, character } };
 	}
 
 	goals(line, character) {
-		return this.request('$/lean/plainGoal', this.position(line, character));
+		return this.exclusiveRequest('$/lean/plainGoal', this.position(line, character));
 	}
 
 	termGoal(line, character) {
-		return this.request('$/lean/plainTermGoal', this.position(line, character));
+		return this.exclusiveRequest('$/lean/plainTermGoal', this.position(line, character));
 	}
 
-	hover(line, character) {
-		return this.request('textDocument/hover', this.position(line, character));
+	hover(line, character, signal) {
+		return this.exclusiveRequest('textDocument/hover', this.position(line, character), signal);
+	}
+
+	// Requests about the text as the editor has it now: after any held-back edit has gone out.
+	completion(line, character, signal) {
+		return this.exclusiveRequest('textDocument/completion', this.position(line, character), signal);
+	}
+
+	resolveCompletion(item, signal) {
+		return this.exclusiveRequest('completionItem/resolve', item, signal);
+	}
+
+	definition(line, character) {
+		return this.exclusiveRequest('textDocument/definition', this.position(line, character));
+	}
+
+	codeActions(range, diagnostics) {
+		return this.exclusiveRequest('textDocument/codeAction', { textDocument: { uri: DOC_URI }, range, context: { diagnostics, triggerKind: 1 } });
+	}
+
+	resolveCodeAction(action) {
+		return this.exclusiveRequest('codeAction/resolve', action);
 	}
 }

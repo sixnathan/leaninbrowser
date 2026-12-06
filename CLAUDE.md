@@ -14,8 +14,22 @@
   Library files come in content-addressed .pack.gz files fetched on demand from a manifest.
 - src/: page (main.js), LSP client (lean-service.js), worker, editor modes, settings, styles.
   scripts/build.mjs builds dist/; scripts/serve.mjs serves locally.
+- src/editor-features.js: lean.nvim-style editing (block-aware indentation, Lean brackets without
+  auto-closed ', completion, F12/gd, K, code actions on Mod-. / gra, ]d [d, processing gutter,
+  "Type → with \r" in hovers). infdesc has a copy of the indent/bracket part (runtime/lean-editing.js).
 
-## Mathlib in the browser (work in progress, not yet deployed or committed)
+## Lean server gotchas (wasm)
+- Threads come from a pthread pool made up front; when it runs out Lean blocks forever (worker
+  logs "thread pool exhausted"). 12 was exhausted by fast edits to a ~100-declaration file; now 24.
+- -DElab.async=false is the default: 3-9x faster checks on 2 threads.
+- Edits are held while a check is in flight, and requests wait until Lean is idle (exclusiveRequest).
+- Files of ~300 declarations can still overflow a thread's native stack on edits (RangeError, a
+  recursion over the command snapshot chain; the browser's worker stack size can't be raised). The
+  watchdog restarts Lean (8 s, doubling up to 64 s while it keeps stalling).
+- Debug knobs: ?debug&pool=N&j=N&D=opt=value. Browser tests used Playwright from infdesc's
+  node_modules against `PORT=8799 node scripts/serve.mjs`.
+
+## Mathlib in the browser (work in progress, not yet deployed)
 - scripts/mathlib/: compiles Mathlib v4.34.1 (rev d13f23b) to wasm32 .olean files with this
   repo's own wasm Lean under Node, one worker thread per module sharing one compiled
   WebAssembly.Module. Work dir build/mathlib/ (gitignored): mathlib4/ checkout, tool/, lib/
@@ -23,12 +37,15 @@
 - Run: `node --stack-size=4000 scripts/mathlib/build.mjs [--target=…] [--priority=A,B]`, then
   `node scripts/mathlib/pack.mjs [--target=…] [--out=dir]`. EXTRA_ROOTS=Name=/dir adds source
   roots (infdesc uses it for GameKit). A full build takes ~2.5 h on the owner's machine.
-- src/lean-service.js + src/header.js (uncommitted) load only the packs a file's imports need,
+- src/lean-service.js + src/header.js load only the packs a file's imports need,
   so files that don't import Mathlib pay nothing. scripts/build.mjs links build/mathlib/out/
   into dist/ when present.
 - Known failure: Mathlib.GroupTheory.CoprodI compiles but its .olean can't be read back by the
   wasm Lean ("'unreachable' code was reached"), so PushoutI fails; deterministic, likely a
-  32-bit reader issue. Nothing else depends on it.
+  32-bit reader issue. Nothing else depends on it. Same for RingTheory/Nullstellensatz.olean.private
+  (blocks ModelTheory.Algebra.Ring.Definability); rebuilding gives byte-identical output.
+- Full build done (Dec 2026): 10091/10095 built. build/mathlib/out currently holds only an old Std
+  test pack: move it aside before `npm run deploy` until a real Mathlib pack.mjs run replaces it.
 - wasm32 memory is capped at 4 GB: all of Mathlib.Tactic is ~3 GB of native .olean, so large
   imports are near the limit.
 

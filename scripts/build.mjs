@@ -1,6 +1,7 @@
 // Bundles the page into dist/ and copies the Lean build under a versioned, immutable path.
 import { build } from 'esbuild';
-import { copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, link, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -48,6 +49,18 @@ for (const [from, to] of PATCHES) {
 }
 await writeFile(leanMjs, patched);
 const index = JSON.parse(await readFile(path.join(ROOT, 'vendor', 'lean', 'lean-init.index.json'), 'utf8'));
+// Mathlib, packed by scripts/mathlib/pack.mjs, fetched only by files that import beyond Init.
+const MATHLIB_OUT = path.join(ROOT, 'build', 'mathlib', 'out');
+let mathlib;
+if (existsSync(path.join(MATHLIB_OUT, 'library.json'))) {
+	await mkdir(path.join(DIST, leanDir, 'mathlib'));
+	for (const name of await readdir(MATHLIB_OUT)) {
+		const from = path.join(MATHLIB_OUT, name);
+		const to = path.join(DIST, leanDir, 'mathlib', name);
+		await link(from, to).catch(() => copyFile(from, to));
+	}
+	mathlib = 'mathlib/library.json';
+}
 await writeFile(
 	path.join(DIST, leanDir, 'manifest.json'),
 	JSON.stringify({
@@ -58,7 +71,8 @@ await writeFile(
 			totalBytes: index.totalBytes,
 			chunks: index.chunks.map(({ path, offset, bytes, uncompressedBytes }) => ({ path, offset, bytes, uncompressedBytes })),
 			files: index.files.map(({ path, offset, bytes }) => [path, offset, bytes])
-		}
+		},
+		mathlib
 	})
 );
 
@@ -113,4 +127,4 @@ await writeFile(
   Cache-Control: public, max-age=31536000, immutable
 `
 );
-console.log('built', { app, worker, css, leanDir });
+console.log('built', { app, worker, css, leanDir, mathlib: !!mathlib });

@@ -5,16 +5,16 @@ import '@fontsource/source-code-pro/400.css';
 import '@fontsource/source-code-pro/600.css';
 import './style.css';
 import { EditorState, Compartment } from '@codemirror/state';
-import { EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter, drawSelection, hoverTooltip } from '@codemirror/view';
+import { EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter, drawSelection } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
-import { syntaxHighlighting, HighlightStyle, bracketMatching, indentOnInput } from '@codemirror/language';
+import { syntaxHighlighting, HighlightStyle, indentOnInput } from '@codemirror/language';
 import { setDiagnostics, lintGutter } from '@codemirror/lint';
-import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete';
 import { searchKeymap, highlightSelectionMatches } from '@codemirror/search';
 import { tags as t } from '@lezer/highlight';
 import { lean } from './lean-mode.js';
 import { bindSettings, leadingExtensions, trailingExtensions } from './settings.js';
 import { LeanServer } from './lean-service.js';
+import { leanFeatures, setProcessing } from './editor-features.js';
 import { decodeShare, encodeShare } from './share.js';
 
 const $ = (id) => document.getElementById(id);
@@ -84,36 +84,6 @@ function cmPos(doc, p) {
 	return Math.min(line.from + p.character, line.to);
 }
 
-const hover = hoverTooltip(
-	async (view, pos) => {
-		if (!server?.worker) return null;
-		const { line, character } = lspPos(view.state, pos);
-		let res;
-		try {
-			res = await server.hover(line, character);
-		} catch {
-			return null;
-		}
-		const value = res?.contents?.value ?? (typeof res?.contents === 'string' ? res.contents : null);
-		if (!value) return null;
-		const doc = view.state.doc;
-		const from = res.range ? cmPos(doc, res.range.start) : pos;
-		const to = res.range ? cmPos(doc, res.range.end) : pos;
-		return {
-			pos: from,
-			end: to,
-			above: true,
-			create: () => {
-				const dom = document.createElement('div');
-				dom.className = 'hover';
-				dom.append(renderMarkdown(value));
-				return { dom };
-			}
-		};
-	},
-	{ hoverTime: 250 }
-);
-
 const view = new EditorView({
 	parent: $('editor'),
 	state: EditorState.create({
@@ -126,15 +96,13 @@ const view = new EditorView({
 			history(),
 			drawSelection(),
 			indentOnInput(),
-			bracketMatching(),
-			closeBrackets(),
 			highlightSelectionMatches(),
 			lintGutter(),
 			lean,
 			syntaxHighlighting(highlight),
-			hover,
+			leanFeatures({ getServer: () => server, sync: flushChange, renderMarkdown, getDiagnostics: () => lastDiagnostics }),
 			onUpdate,
-			keymap.of([...closeBracketsKeymap, ...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab]),
+			keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab]),
 			EditorState.tabSize.of(2),
 			EditorView.theme({
 				'&': { height: '100%', backgroundColor: 'var(--editor-bg)', color: 'var(--fg)' },
@@ -155,9 +123,12 @@ const view = new EditorView({
 const SEVERITY = { 1: 'error', 2: 'warning', 3: 'info', 4: 'hint' };
 let shownVersion = -1;
 
+let lastDiagnostics = [];
+
 function renderDiagnostics(diags, version, elapsed) {
 	if (version < shownVersion || version !== server.version || server.held) return;
 	shownVersion = version;
+	lastDiagnostics = diags;
 	const doc = view.state.doc;
 	const items = diags
 		.map((d) => {
@@ -204,6 +175,7 @@ function renderDiagnostics(diags, version, elapsed) {
 function renderProcessing(processing, version, done, elapsed) {
 	window.__lastProc = { version, done, n: processing.length, at: Math.round(performance.now()) };
 	if (version !== server.version || server.held) return;
+	view.dispatch({ effects: setProcessing.of(done ? [] : processing.map((p) => p.range)) });
 	if (done) {
 		document.body.classList.remove('stale');
 		$('status').textContent = elapsed == null ? 'ready' : `checked in ${Math.round(elapsed)} ms`;
@@ -419,9 +391,16 @@ async function start() {
 	server = new LeanServer({
 		base: document.body.dataset.lean,
 		workerUrl: document.body.dataset.worker,
-		onProgress(got, total) {
+		onProgress(got, total, what) {
+			const text = got < total ? `Downloading ${what} · ${mb(got)} / ${mb(total)} MB` : 'Starting Lean…';
+			if (document.body.classList.contains('loaded')) {
+				// A restart for new imports: the editor stays up, the status line reports progress.
+				$('status').textContent = text;
+				$('status').dataset.kind = 'busy';
+				return;
+			}
 			$('loading-bar').style.width = `${(100 * got) / total}%`;
-			$('loading-text').textContent = got < total ? `Downloading Lean · ${mb(got)} / ${mb(total)} MB` : 'Starting Lean…';
+			$('loading-text').textContent = text;
 		},
 		onDiagnostics: renderDiagnostics,
 		onProcessing: renderProcessing,

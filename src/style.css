@@ -159,6 +159,24 @@ body.dragging { user-select: none; }
 .hover { padding: 8px 12px; font-size: 14px; max-height: 360px; overflow: auto; }
 .hover pre { font: 13px/1.5 var(--mono); margin: 0 0 6px; padding-bottom: 6px; border-bottom: 1px solid var(--tooltip-sep); white-space: pre-wrap; }
 .hover p, .hover ul { margin: 6px 0; line-height: 1.45; } .hover ul { padding-left: 18px; } .hover code { font-size: 13px; }
+.hover-typing { color: var(--muted, var(--gutter)); font-size: 13px; }
+.hover a { color: var(--accent); }
+/* Lines Lean is still checking (as in lean.nvim / VS Code). */
+.cm-lean-processing { width: 4px; }
+.cm-lean-processing .cm-gutterElement { padding: 0 !important; }
+.cm-lean-processing-bar { width: 4px; height: 100%; background: var(--warning); opacity: .75; }
+/* Code actions at the cursor. */
+.code-actions { display: flex; flex-direction: column; gap: 2px; padding: 4px; min-width: 14em; }
+.code-actions p { margin: 4px 8px; }
+.code-actions button { all: unset; cursor: pointer; padding: 4px 8px; border-radius: 4px; font: 13px var(--mono); color: var(--fg); white-space: pre-wrap; }
+.code-actions button:hover, .code-actions button:focus { background: var(--sel); outline: none; }
+/* Completion menu. */
+.cm-tooltip.cm-tooltip-autocomplete { background: var(--side-bg); border: 1px solid var(--border); color: var(--fg); }
+.cm-tooltip.cm-tooltip-autocomplete > ul { font: 13px var(--mono); max-height: 18em; }
+.cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected] { background: var(--sel); color: var(--fg); }
+.cm-completionDetail { color: var(--gutter); font-style: normal; margin-left: .8em; }
+.cm-tooltip.cm-completionInfo { background: var(--side-bg); border: 1px solid var(--border); color: var(--fg); max-width: 32em; }
+.completion-doc { max-height: 22em; }
 
 .loading { position: absolute; left: 0; right: 0; top: 0; display: flex; flex-direction: column; gap: 6px; pointer-events: none; transition: opacity .3s; z-index: 5; }
 .loading span { align-self: flex-end; margin: 6px 14px; font: 13px var(--sans); color: var(--muted); background: var(--editor-bg); padding: 2px 8px; border-radius: 4px; }
