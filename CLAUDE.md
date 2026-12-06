@@ -56,6 +56,19 @@
 - wasm32 memory is capped at 4 GB: all of Mathlib.Tactic is ~3 GB of native .olean, so large
   imports are near the limit.
 
+## Tests
+- `npm run test:unit` (node:test, ~2 min): header parser fuzzed against Lean's own (needs elan;
+  test/header-oracle.lean), ring buffer incl. two threads across the 2^31 counter wrap, library
+  slicing, indent rule, and protocol.test.mjs: LeanServer against a simulated Lean on a virtual
+  clock (hangs, crashes, held edits, import restarts). SEED=n reproduces a run.
+- `npm run test:browser [-- url] [--browsers=chromium,firefox,webkit] [--suites=editor,imports,
+  stress,fuzz,mathlib]`: real wasm Lean via Playwright; fuzz compares results after random edits
+  with a fresh page given the same text. mathlib needs the packs (run it against the live site).
+- WebKit: Lean's wasm crashes (unreachable / out of bounds) on fast edits to ~100-declaration files
+  and on exact?; same on old builds. The page stops after 5 crashes in 30 s until the next edit.
+- `lean --worker` never answers `initialize`: it must not be a pending request (the watchdog took
+  idle silence for a hang and restarted Lean every 8 s; fixed Dec 2026).
+
 ## Owner's rules
 - Don't write a README or user-facing docs; the owner writes those.
 - Never commit tokens, .env files or the owner's email; secrets `git grep` before commits.
