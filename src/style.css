@@ -129,7 +129,8 @@ body.dragging { user-select: none; }
 .cm-activeLineGutter { background: transparent; color: var(--gutter-active); }
 .cm-activeLine { background: var(--line-hl); }
 .cm-selectionBackground, .cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground { background: var(--sel) !important; }
-.cm-cursor { border-left: 2px solid var(--fg); }
+/* Beats CodeMirror's base theme, which draws the caret black whatever the page theme. */
+.cm-editor .cm-cursor, .cm-editor .cm-dropCursor { border-left: 2px solid var(--fg) !important; }
 .cm-fat-cursor { background: color-mix(in srgb, var(--accent) 55%, transparent) !important; color: inherit !important; }
 .cm-editor:not(.cm-focused) .cm-fat-cursor { background: none !important; outline: 1px solid var(--accent) !important; }
 .cm-selectionMatch { background: var(--code-hover); }
