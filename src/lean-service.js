@@ -39,6 +39,10 @@ const STALL_MS = 8000;
 // How long the header has to stay unchanged before Lean restarts with new imports.
 const HEADER_PAUSE_MS = 600;
 const MAX_STALL_MS = 64000;
+// A file that crashes Lean every time (Safari's wasm does this to some proofs) would otherwise be
+// restarted forever: after this many crashes this close together, wait for the next edit.
+const MAX_CRASHES = 5;
+const CRASH_WINDOW_MS = 30000;
 // Elab.async=false: proofs are checked in line rather than as separate tasks, which on the
 // browser's two worker threads is 3-9x faster (a file of 100 small theorems: 0.5 s, not 3.4 s).
 const LEAN_ARGS = [
@@ -125,7 +129,7 @@ const encoder = new TextEncoder();
 const KEEP_LIBRARY = DEBUG && params.has('keeplib');
 
 export class LeanServer {
-	constructor({ base, workerUrl, onProgress, onDiagnostics, onProcessing, onLog, onRestart }) {
+	constructor({ base, workerUrl, onProgress, onDiagnostics, onProcessing, onLog, onRestart, onGiveUp }) {
 		this.syncWaiters = [];
 		this.stallMs = STALL_MS;
 		this.idleWaiters = [];
@@ -137,6 +141,7 @@ export class LeanServer {
 		this.onProcessing = onProcessing ?? (() => {});
 		this.onLog = onLog ?? (() => {});
 		this.onRestart = onRestart ?? (() => {});
+		this.onGiveUp = onGiveUp ?? (() => {});
 		this.nextId = 1;
 		this.pending = new Map();
 		this.version = 0;
@@ -295,7 +300,18 @@ export class LeanServer {
 		for (const { reject } of this.pending.values()) reject(new Error(reason));
 		this.pending.clear();
 		this.onRestart(reason);
-		// Lean's worker exits on purpose when the file header changes; start a fresh one.
+		if (reason !== 'the imports changed') {
+			const now = performance.now();
+			this.crashes = (this.crashes ?? []).filter((t) => now - t < CRASH_WINDOW_MS).concat(now);
+			if (this.crashes.length >= MAX_CRASHES) {
+				this.crashes = [];
+				this.gaveUp = true;
+				this.inFlight = undefined;
+				this.held = false;
+				this.onGiveUp(reason);
+				return;
+			}
+		}
 		const text = this.text;
 		this.start(text).catch((e) => this.onLog(`restart failed: ${e.message}`));
 	}
@@ -391,7 +407,14 @@ export class LeanServer {
 	change(text) {
 		if (text === this.text) return;
 		this.text = text;
-		if (!this.worker) return; // start() sends it
+		if (!this.worker) {
+			// start() sends it; after repeated crashes, an edit is what tries again.
+			if (this.gaveUp) {
+				this.gaveUp = false;
+				this.start(text).catch((e) => this.onLog(`restart failed: ${e.message}`));
+			}
+			return;
+		}
 		// New imports need their library files, which only a fresh Lean gets: restart once typing
 		// the header pauses. (Left to itself, Lean re-imports in place, from files that are gone.)
 		if (headerKey(text) !== this.header) {

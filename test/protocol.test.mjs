@@ -239,3 +239,21 @@ test('sessions without faults never restart Lean except for new imports', async 
 		assert.equal(procs.at(-1).text, text, `seed ${seed}`);
 	}
 });
+
+test('a file that crashes Lean every time stops after a few restarts and retries on the next edit', async () => {
+	now = 0;
+	timers = [];
+	const sim = run(SEED, { hang: 0, crash: 1 });
+	let gaveUp = 0;
+	sim.server.onGiveUp = () => gaveUp++;
+	sim.server.start('example : 1 = 1 := rfl\n');
+	await advanceTo(120000);
+	const starts = sim.procs.length;
+	assert.equal(gaveUp, 1, 'gave up once');
+	assert.ok(starts <= 6, `${starts} starts before giving up`);
+	await advanceTo(now + 600000);
+	assert.equal(sim.procs.length, starts, 'kept restarting while nobody edited');
+	sim.server.change('example : 2 = 2 := rfl\n');
+	await advanceTo(now + 1000);
+	assert.ok(sim.procs.length > starts, 'an edit did not try again');
+});

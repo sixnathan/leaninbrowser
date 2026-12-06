@@ -424,6 +424,13 @@ async function start() {
 			console.info('restarting Lean:', why);
 			$('status').textContent = 'restarting Lean…';
 			shownVersion = -1;
+		},
+		onGiveUp: (why) => {
+			console.info('Lean keeps crashing:', why);
+			const safari = /^((?!chrome|android|crios|fxios).)*safari/i.test(navigator.userAgent);
+			$('status').textContent = safari
+				? 'Lean keeps crashing on this file in Safari (a Safari bug); it tries again when you edit. Chrome and Firefox are not affected.'
+				: 'Lean keeps crashing on this file; it tries again when you edit.';
 		}
 	});
 	window.__lean = server;
