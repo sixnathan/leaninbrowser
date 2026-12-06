@@ -24,6 +24,7 @@ export function importsOf(text) {
 		skip();
 		let w = word();
 		if (w === 'module' || w === 'prelude') {
+			if (w === 'prelude') out.prelude = true;
 			i += w.length;
 			continue;
 		}
@@ -49,3 +50,9 @@ export function importsOf(text) {
 }
 
 export const isCore = (mod) => mod === 'Init' || mod.startsWith('Init.');
+
+// What Lean's header amounts to: a change here means Lean has to import afresh.
+export const headerKey = (text) => {
+	const imports = importsOf(text);
+	return (imports.prelude ? 'prelude;' : '') + imports.join(',');
+};

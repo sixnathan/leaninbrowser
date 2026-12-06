@@ -1,7 +1,7 @@
 // Page side of the Lean language server: downloads the build, starts the worker, and speaks LSP
 // to it through a shared ring buffer.
 import { RING_DROP_LIBRARY, RING_HEADER, createRing, writeRing } from './ring.js';
-import { importsOf, isCore } from './header.js';
+import { headerKey, importsOf, isCore } from './header.js';
 
 export const DOC_URI = 'file:///work/Main.lean';
 // What the editor can do with Lean's answers (completion docs and code action edits on demand).
@@ -35,6 +35,8 @@ const LIBRARY_ARGS = ['--tstack=1024'];
 // the check never finishes. A slow command (a heavy tactic) is silent too until it is done, so
 // each such restart doubles the wait, back to the start once a check finishes.
 const STALL_MS = 8000;
+// How long the header has to stay unchanged before Lean restarts with new imports.
+const HEADER_PAUSE_MS = 600;
 const MAX_STALL_MS = 64000;
 // Elab.async=false: proofs are checked in line rather than as separate tasks, which on the
 // browser's two worker threads is 3-9x faster (a file of 100 small theorems: 0.5 s, not 3.4 s).
@@ -222,6 +224,7 @@ export class LeanServer {
 
 	async start(text) {
 		const t0 = performance.now();
+		this.header = headerKey(text);
 		this.ring = createRing();
 		this.libraryDropped = false;
 		const worker = await this.launch(await this.download(text));
@@ -240,7 +243,10 @@ export class LeanServer {
 		clearInterval(this.watchdog);
 		this.watchdog = setInterval(() => this.checkStall(), 1000);
 		this.notify('textDocument/didOpen', { textDocument: { uri: DOC_URI, languageId: 'lean4', version: 1, text } });
+		// Edits made while Lean was starting follow the opened text.
+		const latest = this.text ?? text;
 		this.text = text;
+		if (latest !== text) this.change(latest);
 	}
 
 	launch(bundle) {
@@ -335,6 +341,11 @@ export class LeanServer {
 		}
 		const p = msg.params;
 		if (msg.method === 'textDocument/publishDiagnostics') {
+			// Lean went back for a library file after the page let go of them: start afresh.
+			if (this.libraryDropped && p.diagnostics.some((d) => /^object file '.*' of module \S+ does not exist/.test(d.message))) {
+				this.crashed('Lean needed its library files again');
+				return;
+			}
 			this.onDiagnostics(p.diagnostics, p.version, this.elapsed(p.version));
 		} else if (msg.method === '$/lean/fileProgress') {
 			const done = p.processing.length === 0;
@@ -370,8 +381,18 @@ export class LeanServer {
 	}
 
 	change(text) {
-		if (!this.worker || text === this.text) return;
+		if (text === this.text) return;
 		this.text = text;
+		if (!this.worker) return; // start() sends it
+		// New imports need their library files, which only a fresh Lean gets: restart once typing
+		// the header pauses. (Left to itself, Lean re-imports in place, from files that are gone.)
+		if (headerKey(text) !== this.header) {
+			clearTimeout(this.restartTimer);
+			this.restartTimer = setTimeout(() => {
+				if (this.worker && headerKey(this.text) !== this.header) this.crashed('the imports changed');
+			}, HEADER_PAUSE_MS);
+			return;
+		}
 		if (this.inFlight !== undefined || this.exclusive) {
 			this.held = true;
 			return;
