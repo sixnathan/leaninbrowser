@@ -27,6 +27,32 @@ const fontC = new Compartment();
 Vim.defineEx('write', 'w', () => {});
 Vim.defineEx('quit', 'q', () => {});
 
+// The unnamed register shares the system clipboard, like Vim's clipboard=unnamedplus: yanks and
+// deletes are copied out, and text copied elsewhere becomes what `p` pastes. Reading the
+// clipboard needs permission, so it is only read where the browser has already granted it
+// (otherwise every paste would prompt); Cmd/Ctrl+V still pastes the clipboard as usual.
+const registers = Vim.getRegisterController();
+let lastWritten = null;
+const pushText = registers.pushText.bind(registers);
+registers.pushText = (name, operator, text, linewise, blockwise) => {
+	pushText(name, operator, text, linewise, blockwise);
+	if (name && name !== '"') return;
+	lastWritten = registers.unnamedRegister.toString();
+	navigator.clipboard?.writeText(lastWritten).catch(() => {});
+};
+async function pullClipboard() {
+	try {
+		if ((await navigator.permissions.query({ name: 'clipboard-read' })).state !== 'granted') return;
+		const text = await navigator.clipboard.readText();
+		if (text && text !== lastWritten) {
+			lastWritten = text;
+			registers.unnamedRegister.setText(text, text.endsWith('\n'));
+		}
+	} catch {}
+}
+addEventListener('focus', pullClipboard);
+document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && pullClipboard());
+
 const keymapExt = () => (settings.keymap === 'vim' ? vim({ status: true }) : []);
 const inputExt = () => (settings.leanInput ? leanInput : []);
 const wrapExt = () => (settings.wrap ? EditorView.lineWrapping : []);
