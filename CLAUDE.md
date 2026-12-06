@@ -29,7 +29,7 @@
 - Debug knobs: ?debug&pool=N&j=N&D=opt=value. Browser tests used Playwright from infdesc's
   node_modules against `PORT=8799 node scripts/serve.mjs`.
 
-## Mathlib in the browser (work in progress, not yet deployed)
+## Mathlib in the browser (deployed Dec 2026)
 - scripts/mathlib/: compiles Mathlib v4.34.1 (rev d13f23b) to wasm32 .olean files with this
   repo's own wasm Lean under Node, one worker thread per module sharing one compiled
   WebAssembly.Module. Work dir build/mathlib/ (gitignored): mathlib4/ checkout, tool/, lib/
@@ -44,8 +44,15 @@
   wasm Lean ("'unreachable' code was reached"), so PushoutI fails; deterministic, likely a
   32-bit reader issue. Nothing else depends on it. Same for RingTheory/Nullstellensatz.olean.private
   (blocks ModelTheory.Algebra.Ring.Definability); rebuilding gives byte-identical output.
-- Full build done (Dec 2026): 10091/10095 built. build/mathlib/out currently holds only an old Std
-  test pack: move it aside before `npm run deploy` until a real Mathlib pack.mjs run replaces it.
+- Full build done (Dec 2026): 10091/10095 built; build/mathlib/out holds the full pack (293 packs,
+  2.17 GB gz, largest ~10 MB) and `npm run deploy` uploads it with dist/.
+- `import Mathlib` cannot work: importing everything overruns wasm32's 4 GB (memory access out of
+  bounds while building the root). main.js replaces Lean's "unknown module prefix" with an
+  explanation (also for the 3 unavailable modules). `import Mathlib.Tactic` (~3 GB) is the
+  practical ceiling.
+- With library imports the page starts Lean with a 128-worker pool and --tstack=1024: Mathlib keeps
+  up to ~107 threads alive (exact?), and 8 MB stacks hit the 4 GB cap. Test files: Mathlib.Tactic
+  with ring/linarith/omega/positivity/norm_num/simp/exact? checks in ~34 s cold, edits ~200 ms.
 - wasm32 memory is capped at 4 GB: all of Mathlib.Tactic is ~3 GB of native .olean, so large
   imports are near the limit.
 

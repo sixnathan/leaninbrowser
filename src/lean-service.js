@@ -21,6 +21,12 @@ const DEBUG = params.has('debug');
 // and Lean blocks for good when it runs out. The server keeps several threads per open snapshot,
 // so fast edits to a file of ~100 declarations exhausted 12 (each spare worker costs ~12 MB).
 const POOL_SIZE = (DEBUG && Number(params.get('pool'))) || 24;
+// With Mathlib, Lean keeps far more threads alive (it adds a worker whenever one blocks; `exact?`
+// peaked at ~107), and each one's stack comes out of the 4 GB heap Mathlib already mostly fills.
+// So: a bigger pool, and 1 MB thread stacks instead of 8 (wasm keeps most frames on the browser's
+// own stack; Lean reports deep recursion as an error if one runs out).
+const LIBRARY_POOL_SIZE = (DEBUG && Number(params.get('pool'))) || 128;
+const LIBRARY_ARGS = ['--tstack=1024'];
 // While Lean is still checking one version, newer text waits until it finishes, and then goes out
 // as one change. Never two versions in flight: in the browser build, a check interrupted by a newer
 // version can deadlock Lean (seen typing quickly at the end of a file of ~100 declarations).
@@ -37,6 +43,7 @@ const LEAN_ARGS = [
 	'-Dserver.reportDelayMs=0',
 	'-DElab.async=false',
 	...(DEBUG ? params.getAll('D').map((d) => `-D${d}`) : []),
+	...(DEBUG && params.get('tstack') ? [`--tstack=${params.get('tstack')}`] : []),
 	'--worker'
 ];
 
@@ -210,7 +217,7 @@ export class LeanServer {
 		const chunks = await Promise.all([...initChunks, ...extraChunks]);
 		this.wasmModule = await wasmPromise;
 		this.timings.download = performance.now() - t0;
-		return { chunks, files, moduleUrl: new URL(manifest.module, this.base).href, lean: manifest.lean };
+		return { chunks, files, moduleUrl: new URL(manifest.module, this.base).href, lean: manifest.lean, poolSize: extra ? LIBRARY_POOL_SIZE : POOL_SIZE, args: extra ? [...LIBRARY_ARGS, ...LEAN_ARGS] : LEAN_ARGS };
 	}
 
 	async start(text) {
@@ -238,7 +245,7 @@ export class LeanServer {
 
 	launch(bundle) {
 		const worker = new Worker(this.workerUrl, { type: 'module', name: 'lean-server' });
-		const init = { type: 'init', ...bundle, wasmModule: this.wasmModule, ring: this.ring, args: LEAN_ARGS, poolSize: POOL_SIZE, debug: DEBUG };
+		const init = { type: 'init', ...bundle, wasmModule: this.wasmModule, ring: this.ring, debug: DEBUG };
 		this.lean = bundle.lean;
 		const transfer = bundle.chunks.map((c) => c.buffer);
 		return new Promise((resolve, reject) => {

@@ -14,6 +14,7 @@ import { tags as t } from '@lezer/highlight';
 import { lean } from './lean-mode.js';
 import { bindSettings, leadingExtensions, trailingExtensions } from './settings.js';
 import { LeanServer } from './lean-service.js';
+import { importsOf } from './header.js';
 import { leanFeatures, setProcessing } from './editor-features.js';
 import { decodeShare, encodeShare } from './share.js';
 
@@ -125,9 +126,23 @@ let shownVersion = -1;
 
 let lastDiagnostics = [];
 
+// Lean's message for an import it can't find, explained where the browser build is the reason.
+const TOO_BIG = 'All of Mathlib is too big for Lean in a browser tab, which can use at most 4 GB of memory. Import the parts you need instead, for example `import Mathlib.Tactic` (most tactics, ~3 GB), `import Mathlib.Basic.Real.Basic` or `import Mathlib.Analysis.SpecialFunctions.Pow.Real`.';
+const UNAVAILABLE = new Set(['Mathlib.GroupTheory.PushoutI', 'Mathlib.ModelTheory.Algebra.Ring.Definability', 'Mathlib.FieldTheory.AxGrothendieck']);
+function explainImport(message) {
+	const m = /^unknown module prefix '([^']+)'/.exec(message);
+	if (!m) return message;
+	const imports = importsOf(view.state.doc.toString());
+	if (imports.includes('Mathlib')) return TOO_BIG;
+	const missing = imports.find((i) => UNAVAILABLE.has(i));
+	if (missing) return `${missing} is not available in the browser build of Mathlib (it fails to load in 32-bit Lean).`;
+	return message;
+}
+
 function renderDiagnostics(diags, version, elapsed) {
 	if (version < shownVersion || version !== server.version || server.held) return;
 	shownVersion = version;
+	diags = diags.map((d) => (d.message.startsWith('unknown module prefix') ? { ...d, message: explainImport(d.message) } : d));
 	lastDiagnostics = diags;
 	const doc = view.state.doc;
 	const items = diags
