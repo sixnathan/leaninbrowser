@@ -6,7 +6,10 @@
     "fetch-lean": "node scripts/fetch-lean.mjs",
     "build": "node scripts/fetch-lean.mjs && node scripts/build.mjs",
     "serve": "node scripts/serve.mjs",
-    "test": "node scripts/browser-test.mjs",
+    "test": "npm run test:unit && npm run test:browser",
+    "test:unit": "node --test test/*.test.mjs",
+    "test:browser": "node test/browser/run.mjs",
+    "perf": "node scripts/browser-test.mjs",
     "deploy": "npm run build && wrangler deploy",
     "preview": "wrangler dev"
   },

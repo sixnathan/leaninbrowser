@@ -2,6 +2,7 @@
 // to it through a shared ring buffer.
 import { RING_DROP_LIBRARY, RING_HEADER, createRing, writeRing } from './ring.js';
 import { headerKey, importsOf, isCore } from './header.js';
+import { placeLibrary } from './library.js';
 
 export const DOC_URI = 'file:///work/Main.lean';
 // What the editor can do with Lean's answers (completion docs and code action edits on demand).
@@ -141,8 +142,7 @@ export class LeanServer {
 		this.version = 0;
 		this.sentAt = new Map();
 		this.timings = {};
-		this.onWorkerMessage = ({ data }) => this.handleWorker(data);
-		this.onWorkerError = (e) => this.crashed(e.message || 'Lean worker crashed');
+		this.generation = 0;
 	}
 
 	// The library packs (beyond Init) and files the text's imports need, or null for Init alone.
@@ -203,19 +203,8 @@ export class LeanServer {
 			return { offset, buffer };
 		};
 		const initChunks = lib.chunks.map((c) => fetchChunk(new URL(c.path, this.base), c.offset, c.uncompressedBytes));
-		// Extra packs sit after Init in one address space, so the worker treats them all alike.
-		let files = lib.files;
-		const extraChunks = [];
-		if (extra) {
-			const base = new Map();
-			let at = lib.totalBytes;
-			for (const p of extra.packs) {
-				base.set(p.index, at);
-				extraChunks.push(fetchChunk(p.url, at, p.uncompressedBytes, cachedFetch));
-				at += p.uncompressedBytes;
-			}
-			files = files.concat(extra.files.map(([path, pack, offset, bytes]) => [path, base.get(pack) + offset, bytes]));
-		}
+		const { packs, files } = placeLibrary(lib, extra);
+		const extraChunks = packs.map(({ pack, at }) => fetchChunk(pack.url, at, pack.uncompressedBytes, cachedFetch));
 		const chunks = await Promise.all([...initChunks, ...extraChunks]);
 		this.wasmModule = await wasmPromise;
 		this.timings.download = performance.now() - t0;
@@ -224,17 +213,23 @@ export class LeanServer {
 
 	async start(text) {
 		const t0 = performance.now();
+		// A later start (or a crash meanwhile) makes this one stale: it then shuts its worker down.
+		const generation = ++this.generation;
 		this.header = headerKey(text);
-		this.ring = createRing();
+		const ring = createRing();
+		this.ring = ring;
 		this.libraryDropped = false;
 		const worker = await this.launch(await this.download(text));
-		// Long-lived handlers are bound methods, not closures, so nothing keeps the downloaded
-		// library alive on this side once the worker has it.
-		worker.onmessage = this.onWorkerMessage;
-		worker.onerror = this.onWorkerError;
+		if (generation !== this.generation) {
+			worker.terminate();
+			return;
+		}
+		this.listen(worker);
 		this.worker = worker;
 		this.timings.workerReady = performance.now() - t0;
-		this.request('initialize', { processId: null, rootUri: null, capabilities: CLIENT_CAPABILITIES }).catch(() => {});
+		// `lean --worker` reads this but never answers it: not a pending request, or the watchdog would
+		// take Lean's silence once it is idle for a hang.
+		this.send({ id: this.nextId++, method: 'initialize', params: { processId: null, rootUri: null, capabilities: CLIENT_CAPABILITIES } });
 		this.version = 1;
 		this.inFlight = 1;
 		this.held = false;
@@ -247,6 +242,18 @@ export class LeanServer {
 		const latest = this.text ?? text;
 		this.text = text;
 		if (latest !== text) this.change(latest);
+	}
+
+	// Only the current worker is heard: a crash shows up as an exit and as error events, and a
+	// replaced worker may still have messages on the way; each of those would start another Lean.
+	// (Nothing here refers to the downloaded library, so the handlers don't keep it alive.)
+	listen(worker) {
+		worker.onmessage = ({ data }) => {
+			if (worker === this.worker) this.handleWorker(data);
+		};
+		worker.onerror = (e) => {
+			if (worker === this.worker) this.crashed(e.message || 'Lean worker crashed');
+		};
 	}
 
 	launch(bundle) {
@@ -278,6 +285,7 @@ export class LeanServer {
 	}
 
 	crashed(reason) {
+		this.generation++;
 		clearInterval(this.watchdog);
 		for (const resolve of this.syncWaiters.splice(0)) resolve();
 		for (const resolve of this.idleWaiters.splice(0)) resolve();
@@ -387,10 +395,7 @@ export class LeanServer {
 		// New imports need their library files, which only a fresh Lean gets: restart once typing
 		// the header pauses. (Left to itself, Lean re-imports in place, from files that are gone.)
 		if (headerKey(text) !== this.header) {
-			clearTimeout(this.restartTimer);
-			this.restartTimer = setTimeout(() => {
-				if (this.worker && headerKey(this.text) !== this.header) this.crashed('the imports changed');
-			}, HEADER_PAUSE_MS);
+			this.restartForImports();
 			return;
 		}
 		if (this.inFlight !== undefined || this.exclusive) {
@@ -400,10 +405,21 @@ export class LeanServer {
 		this.sendChange();
 	}
 
+	// Restart once the header has stayed the same for a moment (each keystroke of an import line
+	// would otherwise start a Lean).
+	restartForImports() {
+		clearTimeout(this.restartTimer);
+		this.restartTimer = setTimeout(() => {
+			if (this.worker && headerKey(this.text) !== this.header) this.crashed('the imports changed');
+		}, HEADER_PAUSE_MS);
+	}
+
 	flushHeld() {
 		if (this.held && !this.exclusive) {
 			this.held = false;
-			this.sendChange();
+			// A held edit may since have changed the imports: that text goes to a fresh Lean instead.
+			if (headerKey(this.text) !== this.header) this.restartForImports();
+			else this.sendChange();
 		}
 		if (!this.held) for (const resolve of this.syncWaiters.splice(0)) resolve();
 		if (this.inFlight === undefined && !this.held && !this.exclusive) for (const resolve of this.idleWaiters.splice(0)) resolve();

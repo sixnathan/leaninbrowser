@@ -46,8 +46,9 @@ const packs = [];
 const entries = {};
 let parts = [];
 let size = 0;
+let waiting = 0; // files placed in the pack being filled (some may be empty)
 const flush = () => {
-	if (!size) return;
+	if (!waiting) return;
 	const raw = Buffer.concat(parts);
 	const gz = gzipSync(raw, { level: 9 });
 	if (gz.length > MAX_SERVED) throw new Error(`pack ${packs.length} is ${gz.length} bytes compressed`);
@@ -58,6 +59,7 @@ const flush = () => {
 	console.log(`${path}: ${(raw.length / 1e6).toFixed(1)} MB -> ${(gz.length / 1e6).toFixed(1)} MB`);
 	parts = [];
 	size = 0;
+	waiting = 0;
 };
 for (const m of order) {
 	if (!built.get(m)) continue;
@@ -68,6 +70,7 @@ for (const m of order) {
 		if (!existsSync(file)) continue;
 		const data = readFileSync(file);
 		files.push([rel, packs.length, size, data.length]);
+		waiting++;
 		parts.push(data);
 		size += data.length;
 	}

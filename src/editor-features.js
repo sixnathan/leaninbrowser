@@ -27,8 +27,8 @@ export function cmPos(doc, p) {
 // ---------- indentation ----------
 // A new line continues the indentation of the last non-blank line above it, one step deeper when
 // that line opens a block: it ends with `by`, `:=`, `where`, `do`, `then`, `else`, `from`, `calc`,
-// `try`, `=>`/`↦` (cases, match alternatives, `fun`), or an open bracket. A focusing dot (`·`)
-// puts the lines after it under the tactic it starts.
+// `try`, `=>`/`↦` (cases, match alternatives, `fun`), or leaves a bracket open. A focusing dot
+// (`·`) puts the lines after it under the tactic it starts.
 const OPENS_BLOCK = /(?:(?:^|[^\w'.])(?:by|where|do|then|else|from|calc|try)|:=|=>|↦|[([{⟨⦃])\s*$/u;
 function stripComment(text) {
 	// Drop a trailing `-- comment`, ignoring "--" inside strings.
@@ -39,6 +39,23 @@ function stripComment(text) {
 		else if (!inString && c === '-' && text[i + 1] === '-') return text.slice(0, i);
 	}
 	return text;
+}
+// Brackets opened on a line minus those it closes (outside strings; comments already gone).
+const OPEN = '([{⟨⦃«⟦';
+const CLOSE = ')]}⟩⦄»⟧';
+function bracketDepth(code) {
+	let depth = 0;
+	let inString = false;
+	for (let i = 0; i < code.length; i++) {
+		const c = code[i];
+		if (inString) {
+			if (c === '\\') i++;
+			else if (c === '"') inString = false;
+		} else if (c === '"') inString = true;
+		else if (OPEN.includes(c)) depth++;
+		else if (CLOSE.includes(c)) depth--;
+	}
+	return depth;
 }
 export const leanIndent = indentService.of((cx, pos) => {
 	let line = cx.lineAt(pos, -1);
@@ -53,7 +70,7 @@ export const leanIndent = indentService.of((cx, pos) => {
 	const base = /^\s*/.exec(line.text)[0].length;
 	const code = stripComment(line.text).trimEnd();
 	const bullet = /^(\s*)[·.](?:\s|$)/.exec(code);
-	if (OPENS_BLOCK.test(code)) return (bullet ? bullet[1].length + 2 : base) + unit;
+	if (OPENS_BLOCK.test(code) || bracketDepth(code) > 0) return (bullet ? bullet[1].length + 2 : base) + unit;
 	if (bullet) return bullet[1].length + 2;
 	return base;
 });

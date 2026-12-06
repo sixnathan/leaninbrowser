@@ -441,5 +441,7 @@ async function start() {
 }
 
 window.__leanView = view;
+// The diagnostics on screen (test/browser/ compares them between pages).
+Object.defineProperty(window, '__leanDiagnostics', { get: () => lastDiagnostics });
 bindSettings(view, $);
 start();

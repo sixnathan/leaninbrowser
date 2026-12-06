@@ -6,7 +6,8 @@
 // mailbox itself. Input arrives through a shared ring buffer because this thread never returns to
 // its event loop once Lean is running.
 
-import { RING_DROP_LIBRARY, RING_HEADER, RING_READ, RING_WRITE } from './ring.js';
+import { RING_DROP_LIBRARY, RING_HEADER, RING_WRITE, readRing } from './ring.js';
+import { sliceChunks } from './library.js';
 
 let lean;
 let DEBUG = false;
@@ -50,18 +51,8 @@ function maybeDropLibrary() {
 }
 
 function pullRing() {
-	const w = Atomics.load(ringCtl, RING_WRITE);
-	const r = Atomics.load(ringCtl, RING_READ);
-	if (w === r) return false;
-	const cap = ringData.length;
-	const n = w - r;
-	const out = new Uint8Array(n);
-	const start = r % cap;
-	const first = Math.min(n, cap - start);
-	out.set(ringData.subarray(start, start + first), 0);
-	if (first < n) out.set(ringData.subarray(0, n - first), first);
-	Atomics.store(ringCtl, RING_READ, w);
-	Atomics.notify(ringCtl, RING_READ);
+	const out = readRing(ringCtl, ringData);
+	if (!out) return false;
 	input = out;
 	inputPos = 0;
 	return true;
@@ -188,20 +179,10 @@ function countActivity(FS) {
 	}
 }
 
-// A file's bytes as a view into its chunk, or a copy when it spans two chunks.
+// A file's bytes as a view into its chunk; a copy (when it spans two) is freed with the rest.
 function sliceLibrary(chunks, offset, bytes) {
-	const i = chunks.findLastIndex((c) => c.offset <= offset);
-	const c = chunks[i];
-	if (offset + bytes <= c.offset + c.buffer.byteLength) return new Uint8Array(c.buffer, offset - c.offset, bytes);
-	const out = new Uint8Array(bytes);
-	let at = 0;
-	for (let j = i; at < bytes; j++) {
-		const from = offset + at - chunks[j].offset;
-		const part = new Uint8Array(chunks[j].buffer, from, Math.min(bytes - at, chunks[j].buffer.byteLength - from));
-		out.set(part, at);
-		at += part.length;
-	}
-	libraryBuffers.push(out.buffer);
+	const out = sliceChunks(chunks, offset, bytes);
+	if (!chunks.some((c) => c.buffer === out.buffer)) libraryBuffers.push(out.buffer);
 	return out;
 }
 
