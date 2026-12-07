@@ -44,7 +44,7 @@ export default async function mathlib(browser, url) {
 		const t0 = Date.now();
 		await setDoc(p, text, 0);
 		await p.waitForTimeout(1500);
-		const done = await settled(p, 400000);
+		const done = await settled(p, 900000); // cold downloads of ~3 GB on a slow link
 		const ds = await diagnostics(p);
 		const shown = await p.$eval('#diagnostics', (e) => e.innerText);
 		check(`${name}`, done && ok(ds, shown), `${done ? Math.round((Date.now() - t0) / 1000) + ' s' : 'never settled'}; ${ds.map((d) => d.slice(0, 80)).join(' | ') || 'no messages'}`);
