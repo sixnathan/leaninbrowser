@@ -127,13 +127,14 @@ let shownVersion = -1;
 let lastDiagnostics = [];
 
 // Lean's message for an import it can't find, explained where the browser build is the reason.
-const TOO_BIG = 'All of Mathlib is too big for Lean in a browser tab, which can use at most 4 GB of memory. Import the parts you need instead, for example `import Mathlib.Tactic` (most tactics, ~3 GB), `import Mathlib.Basic.Real.Basic` or `import Mathlib.Analysis.SpecialFunctions.Pow.Real`.';
+// `import Mathlib` loads a part of Mathlib here (scripts/mathlib/Mathlib.lean): all of it doesn't fit
+// in a browser tab. A name Lean can't find may live in the rest.
+const SUBSET_NOTE = '\n\n(`import Mathlib` here loads Mathlib.Tactic and what it needs, most of Mathlib\'s algebra, analysis and number theory; all of Mathlib does not fit in a browser tab. If this name is from elsewhere in Mathlib, import its module directly.)';
 const UNAVAILABLE = new Set(['Mathlib.GroupTheory.PushoutI', 'Mathlib.ModelTheory.Algebra.Ring.Definability', 'Mathlib.FieldTheory.AxGrothendieck']);
 function explainImport(message) {
 	const m = /^unknown module prefix '([^']+)'/.exec(message);
 	if (!m) return message;
 	const imports = importsOf(view.state.doc.toString());
-	if (imports.includes('Mathlib')) return TOO_BIG;
 	const missing = imports.find((i) => UNAVAILABLE.has(i));
 	if (missing) return `${missing} is not available in the browser build of Mathlib (it fails to load in 32-bit Lean).`;
 	return message;
@@ -142,7 +143,12 @@ function explainImport(message) {
 function renderDiagnostics(diags, version, elapsed) {
 	if (version < shownVersion || version !== server.version || server.held) return;
 	shownVersion = version;
-	diags = diags.map((d) => (d.message.startsWith('unknown module prefix') ? { ...d, message: explainImport(d.message) } : d));
+	const subset = importsOf(view.state.doc.toString()).includes('Mathlib');
+	diags = diags.map((d) => {
+		if (d.message.startsWith('unknown module prefix')) return { ...d, message: explainImport(d.message) };
+		if (subset && /^unknown (identifier|constant|namespace)/i.test(d.message)) return { ...d, message: d.message + SUBSET_NOTE };
+		return d;
+	});
 	lastDiagnostics = diags;
 	const doc = view.state.doc;
 	const items = diags

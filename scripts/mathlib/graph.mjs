@@ -32,7 +32,13 @@ for (const spec of (process.env.EXTRA_ROOTS ?? '').split(',').filter(Boolean)) {
 
 export const rootOf = (mod) => ROOTS[mod.split('.')[0]];
 export const relPath = (mod) => mod.split('.').map((p) => p.replace(/^«(.*)»$/, '$1')).join('/');
-export const sourceOf = (mod) => join(rootOf(mod).dir, `${relPath(mod)}.lean`);
+// MATHLIB_ROOT=file builds that file as the module `Mathlib` instead of Mathlib's own root, which
+// imports everything (more than wasm32 can hold); scripts/mathlib/Mathlib.lean is the browser's.
+const ROOT_OVERRIDE = process.env.MATHLIB_ROOT ? resolve(process.env.MATHLIB_ROOT) : null;
+export const sourceOf = (mod) => (mod === 'Mathlib' && ROOT_OVERRIDE) || join(rootOf(mod).dir, `${relPath(mod)}.lean`);
+// Targets for packing: with a substitute root, `Mathlib` still stands for every module.
+export const packTargets = (targets) =>
+	ROOT_OVERRIDE && targets.includes('Mathlib') ? [...new Set([...targets, ...importsOf(join(ROOTS.Mathlib.dir, 'Mathlib.lean'))])] : targets;
 
 // The imports in a file's header: `[public] [meta] import [all] A.B`, after `module`/`prelude`.
 export function importsOf(file) {

@@ -27,7 +27,14 @@ import Mathlib.Tactic
 
 example : Nat.divisors 12 = {1, 2, 3, 4, 6, 12} := by decide
 `, (ds) => ds.length === 0],
-	['import Mathlib explains itself', 'import Mathlib\n\nexample : 1 = 1 := rfl\n', (ds, shown) => /too big for Lean in a browser tab/.test(shown)]
+	['import Mathlib loads the browser subset', `import Mathlib
+
+example (a b : ℤ) : (a + b)^2 = a^2 + 2*a*b + b^2 := by ring
+example (x : ℝ) : Real.cos x ^ 2 + Real.sin x ^ 2 = 1 := by rw [add_comm]; exact Real.sin_sq_add_cos_sq x
+example : deriv Real.sin = Real.cos := Real.deriv_sin
+example : Nat.Prime 97 := by norm_num
+#check notAThingInMathlib
+`, (ds, shown) => ds.length === 1 && /unknown identifier/i.test(ds[0]) && /import Mathlib. here loads/.test(shown)]
 ];
 
 export default async function mathlib(browser, url) {

@@ -130,7 +130,10 @@ function run(mod, ready) {
 	worker.once('message', ({ code, log }) => finish(code, log));
 	worker.once('error', (e) => finish(98, String(e?.stack ?? e)));
 	worker.once('exit', (c) => finish(97, `worker exited (${c})`));
-	worker.postMessage({ leanMjs: TOOL, wasmModule, srcDir: root.dir, libDir: LIB, args, poolSize: 8 + j });
+	// A substituted root (MATHLIB_ROOT) is compiled from its own directory, as /src/Mathlib.lean.
+	const own = join(root.dir, `${relPath(mod)}.lean`);
+	const srcDir = sourceOf(mod) === own ? root.dir : dirname(sourceOf(mod));
+	worker.postMessage({ leanMjs: TOOL, wasmModule, srcDir, libDir: LIB, args, poolSize: 8 + j });
 }
 
 let lastReport = 0;

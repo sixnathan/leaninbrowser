@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { createHash } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
 import { join, resolve } from 'node:path';
-import { WORK, moduleGraph, relPath } from './graph.mjs';
+import { WORK, moduleGraph, packTargets, relPath } from './graph.mjs';
 
 const TARGETS = (process.argv.find((a) => a.startsWith('--target='))?.split('=')[1] ?? 'Mathlib').split(',');
 const LIB = join(WORK, 'lib');
@@ -18,7 +18,7 @@ const PACK_BYTES = 16 * 1024 * 1024;
 const MAX_SERVED = 25 * 1024 * 1024;
 const EXTS = ['.olean', '.olean.private', '.olean.server', '.ir', '.ir.sig'];
 
-const graph = moduleGraph(TARGETS);
+const graph = moduleGraph(packTargets(TARGETS));
 const built = new Map();
 const isBuilt = (m) => {
 	if (built.has(m)) return built.get(m);
@@ -38,7 +38,10 @@ const visit = (m) => {
 	for (const d of [...graph.get(m)].sort()) visit(d);
 	order.push(m);
 };
-for (const m of [...modules].sort()) visit(m);
+// The root goes last: it imports modules from everywhere, and visiting it first would reorder
+// (and so rename) every pack.
+for (const m of [...modules].sort()) if (m !== 'Mathlib') visit(m);
+if (modules.includes('Mathlib')) visit('Mathlib');
 
 rmSync(OUT, { recursive: true, force: true });
 mkdirSync(OUT, { recursive: true });

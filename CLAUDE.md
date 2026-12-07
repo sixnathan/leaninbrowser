@@ -46,10 +46,11 @@
   (blocks ModelTheory.Algebra.Ring.Definability); rebuilding gives byte-identical output.
 - Full build done (Dec 2026): 10091/10095 built; build/mathlib/out holds the full pack (293 packs,
   2.17 GB gz, largest ~10 MB) and `npm run deploy` uploads it with dist/.
-- `import Mathlib` cannot work: importing everything overruns wasm32's 4 GB (memory access out of
-  bounds while building the root). main.js replaces Lean's "unknown module prefix" with an
-  explanation (also for the 3 unavailable modules). `import Mathlib.Tactic` (~3 GB) is the
-  practical ceiling.
+- `import Mathlib` loads a substitute root, scripts/mathlib/Mathlib.lean (Mathlib.Tactic + trig
+  derivatives, ~3.5 GB peak with exact?): the real root imports everything and overruns wasm32's
+  4 GB. Build it with `MATHLIB_ROOT=scripts/mathlib/Mathlib.lean` for build.mjs (--target=Mathlib
+  builds just the subset and the root) and pack.mjs (still packs every module; the root goes last
+  so only the final pack changes). main.js adds a note to "unknown identifier" under `import Mathlib`.
 - With library imports the page starts Lean with a 128-worker pool and --tstack=1024: Mathlib keeps
   up to ~107 threads alive (exact?), and 8 MB stacks hit the 4 GB cap. Test files: Mathlib.Tactic
   with ring/linarith/omega/positivity/norm_num/simp/exact? checks in ~34 s cold, edits ~200 ms.
