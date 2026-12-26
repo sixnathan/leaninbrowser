@@ -21,6 +21,9 @@
 ## Lean server gotchas (wasm)
 - Threads come from a pthread pool made up front; when it runs out Lean blocks forever (worker
   logs "thread pool exhausted"). 12 was exhausted by fast edits to a ~100-declaration file; now 24.
+- Threads allocated above 2 GiB of wasm memory (large imports) come back negative from the Int32Array
+  cleanup queue: src/lean-worker.js reaps with `thread >>> 0`, or finished threads never return to the
+  pool and Lean exhausts it (fixed Dec 2026; before, ~3 threads leaked per declaration).
 - -DElab.async=false is the default: 3-9x faster checks on 2 threads.
 - Edits are held while a check is in flight, and requests wait until Lean is idle (exclusiveRequest).
 - Files of ~300 declarations can still overflow a thread's native stack on edits (RangeError, a

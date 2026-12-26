@@ -65,7 +65,9 @@ function reapThreads() {
 		const slot = 1 + (cleanupRead % (q.length - 1));
 		const thread = Atomics.exchange(q, slot, 0);
 		if (thread === 0) return; // claimed but not written yet
-		lean.cleanupThread(thread);
+		// The queue is an Int32Array: a thread allocated above 2 GiB comes back negative, and the
+		// pool's lookup (by unsigned address) would miss it, so its worker never returned to the pool.
+		lean.cleanupThread(thread >>> 0);
 		cleanupRead++;
 		activity++;
 	}
